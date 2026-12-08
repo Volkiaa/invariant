@@ -1,0 +1,101 @@
+{
+  "framework": "fastapi",
+  "language": "python",
+  "invariants": [
+    {
+      "invariant": {
+        "id": "admin-guard",
+        "kind": "guard",
+        "language": "python",
+        "description": "Admin endpoints must check the admin role.",
+        "scope": [
+          "app/routes/admin.py"
+        ],
+        "severity": "block",
+        "guard": {
+          "framework": "fastapi",
+          "guard": "require_admin"
+        }
+      },
+      "expect": {
+        "targets": 4,
+        "holding": 3,
+        "outliers": [
+          "ref:x1"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "no-email-in-logs",
+        "kind": "flow",
+        "language": "python",
+        "description": "User email addresses are PII and must never reach the logs.",
+        "scope": [
+          "app/**"
+        ],
+        "severity": "block",
+        "flow": {
+          "sources": [
+            "email"
+          ],
+          "sinks": [
+            "log"
+          ]
+        }
+      },
+      "expect": {
+        "targets": 2,
+        "holding": 1,
+        "outliers": [
+          "ref:x2"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "webhook-verified-first",
+        "kind": "order",
+        "language": "python",
+        "description": "A webhook body is parsed only after its signature is verified.",
+        "scope": [
+          "app/**"
+        ],
+        "severity": "block",
+        "order": {
+          "first": "verify_signature",
+          "then": "json.loads"
+        }
+      },
+      "expect": {
+        "targets": 2,
+        "holding": 1,
+        "outliers": [
+          "ref:x3"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "no-dangerous-call",
+        "kind": "forbidden",
+        "language": "python",
+        "description": "pickle.loads must not be used.",
+        "scope": [
+          "app/**"
+        ],
+        "severity": "block",
+        "forbidden": {
+          "call": "pickle.loads"
+        }
+      },
+      "expect": {
+        "targets": 10,
+        "holding": 9,
+        "outliers": [
+          "ref:x4"
+        ]
+      }
+    }
+  ]
+}

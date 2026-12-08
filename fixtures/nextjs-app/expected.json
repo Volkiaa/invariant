@@ -1,0 +1,102 @@
+{
+  "framework": "nextjs",
+  "language": "js",
+  "invariants": [
+    {
+      "invariant": {
+        "id": "admin-guard",
+        "kind": "guard",
+        "language": "js",
+        "description": "Admin endpoints must check the admin role.",
+        "scope": [
+          "app/api/admin/**"
+        ],
+        "severity": "block",
+        "guard": {
+          "framework": "nextjs",
+          "guard": "requireAdmin"
+        }
+      },
+      "expect": {
+        "targets": 3,
+        "holding": 2,
+        "outliers": [
+          "ref:x1"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "no-email-in-logs",
+        "kind": "flow",
+        "language": "js",
+        "description": "User email addresses are PII and must never reach the logs.",
+        "scope": [
+          "app/**"
+        ],
+        "severity": "block",
+        "flow": {
+          "sources": [
+            "email"
+          ],
+          "sinks": [
+            "log"
+          ]
+        }
+      },
+      "expect": {
+        "targets": 2,
+        "holding": 1,
+        "outliers": [
+          "ref:x2"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "webhook-verified-first",
+        "kind": "order",
+        "language": "js",
+        "description": "A webhook body is parsed only after its signature is verified.",
+        "scope": [
+          "app/**"
+        ],
+        "severity": "block",
+        "order": {
+          "first": "verifySignature",
+          "then": "JSON.parse"
+        }
+      },
+      "expect": {
+        "targets": 2,
+        "holding": 1,
+        "outliers": [
+          "ref:x3"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "no-dangerous-call",
+        "kind": "forbidden",
+        "language": "js",
+        "description": "eval must not be used.",
+        "scope": [
+          "app/**",
+          "lib/**"
+        ],
+        "severity": "block",
+        "forbidden": {
+          "call": "eval"
+        }
+      },
+      "expect": {
+        "targets": 9,
+        "holding": 8,
+        "outliers": [
+          "ref:x4"
+        ]
+      }
+    }
+  ]
+}

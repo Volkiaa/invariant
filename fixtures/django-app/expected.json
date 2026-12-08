@@ -1,0 +1,101 @@
+{
+  "framework": "django",
+  "language": "python",
+  "invariants": [
+    {
+      "invariant": {
+        "id": "admin-guard",
+        "kind": "guard",
+        "language": "python",
+        "description": "Admin endpoints must check the admin role.",
+        "scope": [
+          "shop/admin_views.py"
+        ],
+        "severity": "block",
+        "guard": {
+          "framework": "django",
+          "guard": "require_admin"
+        }
+      },
+      "expect": {
+        "targets": 3,
+        "holding": 2,
+        "outliers": [
+          "ref:x1"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "no-email-in-logs",
+        "kind": "flow",
+        "language": "python",
+        "description": "User email addresses are PII and must never reach the logs.",
+        "scope": [
+          "shop/**"
+        ],
+        "severity": "block",
+        "flow": {
+          "sources": [
+            "email"
+          ],
+          "sinks": [
+            "log"
+          ]
+        }
+      },
+      "expect": {
+        "targets": 2,
+        "holding": 1,
+        "outliers": [
+          "ref:x2"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "webhook-verified-first",
+        "kind": "order",
+        "language": "python",
+        "description": "A webhook body is parsed only after its signature is verified.",
+        "scope": [
+          "shop/**"
+        ],
+        "severity": "block",
+        "order": {
+          "first": "verify_signature",
+          "then": "json.loads"
+        }
+      },
+      "expect": {
+        "targets": 2,
+        "holding": 1,
+        "outliers": [
+          "ref:x3"
+        ]
+      }
+    },
+    {
+      "invariant": {
+        "id": "no-dangerous-call",
+        "kind": "forbidden",
+        "language": "python",
+        "description": "os.system must not be used.",
+        "scope": [
+          "shop/**"
+        ],
+        "severity": "block",
+        "forbidden": {
+          "call": "os.system"
+        }
+      },
+      "expect": {
+        "targets": 9,
+        "holding": 8,
+        "outliers": [
+          "ref:x4"
+        ]
+      }
+    }
+  ]
+}
