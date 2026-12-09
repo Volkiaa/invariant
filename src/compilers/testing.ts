@@ -11,8 +11,27 @@ export async function runCompiled(
   invariant: Invariant,
   root: string,
 ): Promise<{ targets: Match[]; violations: Match[] }> {
-  const { target, violation } = compileInvariant(invariant);
-  const matches = await scan({ rules: [target, violation], root });
+  return splitMatches(invariant, await scanCompiled([invariant], root));
+}
+
+/** Compiles `invariants`, scans `root` with all their rules in one config and splits the matches per invariant. */
+export async function runCompiledAll(
+  invariants: Invariant[],
+  root: string,
+): Promise<{ invariant: Invariant; targets: Match[]; violations: Match[] }[]> {
+  const matches = await scanCompiled(invariants, root);
+  return invariants.map((invariant) => ({ invariant, ...splitMatches(invariant, matches) }));
+}
+
+async function scanCompiled(invariants: Invariant[], root: string): Promise<Match[]> {
+  const rules = invariants.flatMap((invariant) => {
+    const { target, violation } = compileInvariant(invariant);
+    return [target, violation];
+  });
+  return scan({ rules, root });
+}
+
+function splitMatches(invariant: Invariant, matches: Match[]): { targets: Match[]; violations: Match[] } {
   return {
     targets: matches.filter((m) => m.ruleId === targetRuleId(invariant.id)),
     violations: matches.filter((m) => m.ruleId === violationRuleId(invariant.id)),
