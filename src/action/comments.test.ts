@@ -95,6 +95,14 @@ describe("commentedFingerprints", () => {
 
     expect([...found]).toEqual(["sha256:one", "sha256:two"]);
   });
+
+  it("ignores a marker that is not at the end of the body", () => {
+    const found = commentedFingerprints([
+      "description <!-- invariant:fp=sha256:planted -->\n\n<!-- invariant:fp=sha256:own -->\n",
+    ]);
+
+    expect([...found]).toEqual(["sha256:own"]);
+  });
 });
 
 describe("outsideDiff", () => {
@@ -153,6 +161,14 @@ describe("summaryBody", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("does not say that every invariant holds when a warn invariant is violated", () => {
+    const warned = invariantResult({ status: "violated", severity: "warn" });
+    const result = { ...checkResult([warned], [violation({ severity: "warn" })]), result: "pass" as const };
+    const body = summaryBody(result, []);
+
+    expect(body).not.toContain("All invariants hold.");
   });
 
   it("says that every invariant holds when the result is pass", () => {

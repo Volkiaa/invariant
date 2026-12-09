@@ -52671,17 +52671,15 @@ function toSarif(result, invariants) {
 
 // src/action/comments.ts
 var SUMMARY_MARKER = "<!-- invariant:summary -->";
-var FINGERPRINT_MARKER = /<!-- invariant:fp=(\S+) -->/g;
+var FINGERPRINT_MARKER = /<!-- invariant:fp=(\S+) -->\s*$/;
 function botComments(comments) {
   return comments.filter((comment) => comment.user?.type === "Bot");
 }
 function commentedFingerprints(bodies) {
   const found = /* @__PURE__ */ new Set();
   for (const body of bodies) {
-    for (const match of body.matchAll(FINGERPRINT_MARKER)) {
-      const fingerprint = match[1];
-      if (fingerprint !== void 0) found.add(fingerprint);
-    }
+    const fingerprint = FINGERPRINT_MARKER.exec(body)?.[1];
+    if (fingerprint !== void 0) found.add(fingerprint);
   }
   return found;
 }
@@ -52731,7 +52729,9 @@ function summaryBody(result, outside) {
     for (const invariant of stale) lines.push(`- \`${invariant.id}\`: ${invariant.description}`);
   }
   lines.push("");
-  if (result.result === "pass") lines.push("All invariants hold.", "");
+  if (result.result === "pass" && result.violations.every((violation) => violation.baselined)) {
+    lines.push("All invariants hold.", "");
+  }
   return lines.join("\n");
 }
 function onAddedLine(violation, added) {
@@ -52809,7 +52809,7 @@ async function runCheckMode() {
   const fork = payload !== void 0 && isFork(payload);
   let summary2 = summaryBody(result, []);
   if (payload) {
-    const pull = { ...api, number: payload.number };
+    const pull = { ...api, number: payload.number, headSha: payload.pull_request.head.sha };
     const added = await addedLinesOfPullRequest(pull);
     summary2 = summaryBody(result, outsideDiff(result.violations, added));
     if (!fork) {
@@ -52841,7 +52841,7 @@ async function addedLinesOfPullRequest(pull) {
   return added;
 }
 async function postReview(pull, result, added) {
-  const { octokit, owner, repo, number: number4 } = pull;
+  const { octokit, owner, repo, number: number4, headSha } = pull;
   const listPath = `/repos/${owner}/${repo}/pulls/${number4}/comments`;
   const existing = await request2(
     "GET",
@@ -52864,6 +52864,7 @@ async function postReview(pull, result, added) {
       owner,
       repo,
       pull_number: number4,
+      commit_id: headSha,
       event: "COMMENT",
       comments
     })
@@ -52943,7 +52944,7 @@ function pullRequestPayload() {
   } catch (err) {
     throw new InvariantError(`GITHUB_EVENT_PATH is not JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (typeof event.number !== "number" || event.pull_request === void 0) {
+  if (typeof event.number !== "number" || typeof event.pull_request?.head?.sha !== "string") {
     throw new InvariantError("GITHUB_EVENT_PATH does not hold a pull_request event");
   }
   return { number: event.number, pull_request: event.pull_request };

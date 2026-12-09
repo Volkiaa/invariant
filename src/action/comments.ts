@@ -2,7 +2,8 @@ import type { CheckResult, Violation } from "../types";
 
 export const SUMMARY_MARKER = "<!-- invariant:summary -->";
 
-const FINGERPRINT_MARKER = /<!-- invariant:fp=(\S+) -->/g;
+// Only the marker the action appends last counts: the description above it is repository content.
+const FINGERPRINT_MARKER = /<!-- invariant:fp=(\S+) -->\s*$/;
 
 /** Only comments of a bot account: the action posts as one, so a human comment cannot fake its markers. */
 export function botComments<T extends { user?: { type?: string } | null }>(comments: T[]): T[] {
@@ -19,10 +20,8 @@ export interface InlineComment {
 export function commentedFingerprints(bodies: string[]): Set<string> {
   const found = new Set<string>();
   for (const body of bodies) {
-    for (const match of body.matchAll(FINGERPRINT_MARKER)) {
-      const fingerprint = match[1];
-      if (fingerprint !== undefined) found.add(fingerprint);
-    }
+    const fingerprint = FINGERPRINT_MARKER.exec(body)?.[1];
+    if (fingerprint !== undefined) found.add(fingerprint);
   }
   return found;
 }
@@ -81,7 +80,9 @@ export function summaryBody(result: CheckResult, outside: Violation[]): string {
     for (const invariant of stale) lines.push(`- \`${invariant.id}\`: ${invariant.description}`);
   }
   lines.push("");
-  if (result.result === "pass") lines.push("All invariants hold.", "");
+  if (result.result === "pass" && result.violations.every((violation) => violation.baselined)) {
+    lines.push("All invariants hold.", "");
+  }
   return lines.join("\n");
 }
 

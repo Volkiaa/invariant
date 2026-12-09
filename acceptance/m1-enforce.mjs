@@ -332,6 +332,7 @@ await criterion("C15", "Action on a PR: one inline comment, one summary comment,
     eq(r.code, 1, `exit code (stderr: ${r.stderr.slice(0, 500)})`);
     const reviews = posts(gh, /\/pulls\/1\/reviews$/);
     eq(reviews.length, 1, "reviews posted");
+    eq(reviews[0].body.commit_id, sha, "review commit_id");
     const comments = reviews[0].body.comments;
     eq(
       comments.map((c) => [c.path, c.line]),

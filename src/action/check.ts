@@ -26,12 +26,13 @@ interface Api {
 
 interface PullRequestTarget extends Api {
   number: number;
+  headSha: string;
 }
 
 interface PullRequestPayload {
   number: number;
   pull_request: {
-    head: { repo: { full_name: string } | null };
+    head: { sha: string; repo: { full_name: string } | null };
     base: { repo: { full_name: string } };
   };
 }
@@ -59,7 +60,7 @@ export async function runCheckMode(): Promise<number> {
   const fork = payload !== undefined && isFork(payload);
   let summary = summaryBody(result, []);
   if (payload) {
-    const pull: PullRequestTarget = { ...api, number: payload.number };
+    const pull: PullRequestTarget = { ...api, number: payload.number, headSha: payload.pull_request.head.sha };
     const added = await addedLinesOfPullRequest(pull);
     summary = summaryBody(result, outsideDiff(result.violations, added));
     if (!fork) {
@@ -95,7 +96,7 @@ async function postReview(
   result: CheckResult,
   added: Map<string, Set<number>>,
 ): Promise<void> {
-  const { octokit, owner, repo, number } = pull;
+  const { octokit, owner, repo, number, headSha } = pull;
   const listPath = `/repos/${owner}/${repo}/pulls/${number}/comments`;
   const existing = await request("GET", listPath, () =>
     octokit.paginate("GET /repos/{owner}/{repo}/pulls/{pull_number}/comments", {
@@ -114,6 +115,7 @@ async function postReview(
       owner,
       repo,
       pull_number: number,
+      commit_id: headSha,
       event: "COMMENT",
       comments,
     }),
@@ -188,7 +190,7 @@ function pullRequestPayload(): PullRequestPayload {
   } catch (err) {
     throw new InvariantError(`GITHUB_EVENT_PATH is not JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (typeof event.number !== "number" || event.pull_request === undefined) {
+  if (typeof event.number !== "number" || typeof event.pull_request?.head?.sha !== "string") {
     throw new InvariantError("GITHUB_EVENT_PATH does not hold a pull_request event");
   }
   return { number: event.number, pull_request: event.pull_request };
