@@ -1,7 +1,9 @@
 import type { Command } from "commander";
 import { updateBaseline, writeBaseline } from "../../baseline";
+import { changedFiles } from "../../changed";
 import { runCheck } from "../../checker";
 import { loadProject } from "../../schema";
+import { matchesScope } from "../../scope";
 import type { CheckResult, Violation } from "../../types";
 import { printJson } from "../output";
 
@@ -24,18 +26,32 @@ export function registerCheck(program: Command): void {
 }
 
 export async function runCheckCommand(root: string, opts: CheckOptions): Promise<number> {
-  if (opts.updateBaseline) return updateBaselineEntries(root, [...new Set(opts.updateBaseline)]);
-  const result = await runCheck({ root });
+  if (opts.updateBaseline) return updateBaselineEntries(root, [...new Set(opts.updateBaseline)], opts.json);
+  const files = opts.changed ? await changedScopeFiles(root) : undefined;
+  if (files) process.stderr.write(`Partial scan of ${files.length} changed files; CI scans the full repository.\n`);
+  const result = await runCheck({ root, files });
   if (opts.json) printJson(result);
   else process.stdout.write(formatCheck(result));
   return result.result === "fail" ? 1 : 0;
 }
 
-async function updateBaselineEntries(root: string, ids: string[]): Promise<number> {
+// A file outside every invariant's scope cannot hold a violation.
+async function changedScopeFiles(root: string): Promise<string[]> {
+  const project = loadProject(root);
+  const exclude = project.config.exclude;
+  const files = await changedFiles(root);
+  return files.filter((file) => project.invariants.some((invariant) => matchesScope(file, invariant.scope, exclude)));
+}
+
+async function updateBaselineEntries(root: string, ids: string[], json?: boolean): Promise<number> {
   const project = loadProject(root);
   const result = await runCheck({ root, ids });
   const updated = updateBaseline(project.baseline, ids, result.violations);
   writeBaseline(project.root, updated);
+  if (json) {
+    printJson(updated);
+    return 0;
+  }
   const counts = new Map<string, number>();
   for (const entry of updated.entries) counts.set(entry.invariant, (counts.get(entry.invariant) ?? 0) + 1);
   for (const id of ids) {

@@ -11009,657 +11009,14 @@ function writeBaseline(root, baseline) {
 `);
 }
 
-// src/compilers/catalog.ts
-var SINK_CATALOG = {
-  js: {
-    log: [
-      "console.log(...)",
-      "console.info(...)",
-      "console.warn(...)",
-      "console.error(...)",
-      "console.debug(...)",
-      "logger.log(...)",
-      "logger.info(...)",
-      "logger.warn(...)",
-      "logger.error(...)",
-      "logger.debug(...)",
-      "log.log(...)",
-      "log.info(...)",
-      "log.warn(...)",
-      "log.error(...)",
-      "log.debug(...)"
-    ],
-    "http-response": [
-      "res.json(...)",
-      "res.send(...)",
-      "reply.send(...)",
-      "Response.json(...)",
-      "NextResponse.json(...)"
-    ],
-    analytics: ["analytics.track(...)", "posthog.capture(...)", "mixpanel.track(...)"],
-    "error-report": [
-      "Sentry.captureException(...)",
-      "Sentry.captureMessage(...)",
-      "Sentry.setUser(...)",
-      "Sentry.setContext(...)"
-    ]
-  },
-  python: {
-    log: [
-      "logging.debug(...)",
-      "logging.info(...)",
-      "logging.warning(...)",
-      "logging.error(...)",
-      "logging.exception(...)",
-      "logging.critical(...)",
-      "logger.debug(...)",
-      "logger.info(...)",
-      "logger.warning(...)",
-      "logger.error(...)",
-      "logger.exception(...)",
-      "logger.critical(...)",
-      "print(...)"
-    ],
-    "http-response": ["JsonResponse(...)", "HttpResponse(...)", "JSONResponse(...)"],
-    analytics: ["analytics.track(...)", "posthog.capture(...)"],
-    "error-report": [
-      "sentry_sdk.capture_exception(...)",
-      "sentry_sdk.capture_message(...)",
-      "sentry_sdk.set_user(...)",
-      "sentry_sdk.set_context(...)"
-    ]
-  }
-};
-
-// src/compilers/flow.ts
-function compileFlow(invariant) {
-  const sinks = invariant.flow.sinks.flatMap((sink) => SINK_CATALOG[invariant.language][sink]);
-  return {
-    targetRule: { patterns: [{ "pattern-either": sinks.map((pattern) => ({ pattern })) }] },
-    violationRule: {
-      mode: "taint",
-      "pattern-sources": invariant.flow.sources.flatMap((field) => [
-        { pattern: `$X.${field}` },
-        { pattern: `$X["${field}"]` }
-      ]),
-      "pattern-sinks": sinks.map((pattern) => ({ pattern }))
-    }
-  };
-}
-
-// src/compilers/forbidden.ts
-var TARGET_PATTERN = "(?s)\\A";
-function splitCall(call) {
-  const dot = call.lastIndexOf(".");
-  if (dot === -1) return void 0;
-  return { module: call.slice(0, dot), method: call.slice(dot + 1) };
-}
-function escapeRegex(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-function moduleRegex(module, language) {
-  const escaped = escapeRegex(module);
-  return language === "js" ? `^(node:)?${escaped}$` : `^${escaped}$`;
-}
-function namespacePatterns(language, call) {
-  const importPatterns = language === "js" ? [
-    'import * as $NAMESPACE from "$MODULE"\n...',
-    'import $NAMESPACE from "$MODULE"\n...',
-    'const $NAMESPACE = require("$MODULE")\n...'
-  ] : ["import $MODULE as $NAMESPACE\n..."];
-  return importPatterns.map((patternInside) => ({
-    patterns: [
-      { "pattern-inside": patternInside },
-      { "metavariable-regex": { metavariable: "$MODULE", regex: moduleRegex(call.module, language) } },
-      { pattern: `$NAMESPACE.${call.method}(...)` }
-    ]
-  }));
-}
-function violationRule(invariant) {
-  const { call } = invariant.forbidden;
-  const dotted = splitCall(call);
-  const alternatives = [{ pattern: `${call}(...)` }];
-  if (dotted) alternatives.push(...namespacePatterns(invariant.language, dotted));
-  return { "pattern-either": alternatives };
-}
-function compileForbidden(invariant) {
-  return {
-    targetRule: { "pattern-regex": TARGET_PATTERN },
-    violationRule: violationRule(invariant)
-  };
-}
-
-// src/compilers/guard/django.ts
-var HANDLER = "def $HANDLER($FIRST, $...ARGS):\n  ...";
-function handlerPatterns() {
-  return [{ pattern: HANDLER }, { "metavariable-regex": { metavariable: "$FIRST", regex: "^request$" } }];
-}
-function compileDjangoGuard(invariant) {
-  const guard = invariant.guard.guard;
-  return {
-    targetRule: { patterns: handlerPatterns() },
-    violationRule: {
-      patterns: [
-        ...handlerPatterns(),
-        // Each negative binds its own metavariables, and the call comes first: Opengrep ignores the exclusions otherwise.
-        { "pattern-not-inside": `def $CALLER($...CALLER_ARGS):
-  ...
-  ${guard}(...)` },
-        { "pattern-not-inside": `@${guard}
-def $DECORATED($...DECORATED_ARGS):
-  ...` },
-        { "pattern-not-inside": `@${guard}(...)
-def $DECORATOR_CALL($...DECORATOR_CALL_ARGS):
-  ...` }
-      ]
-    }
-  };
-}
-
-// src/compilers/guard/express.ts
-var ROUTE_METHODS = "get|post|put|patch|delete";
-function compileExpressGuard(invariant) {
-  const guard = invariant.guard.guard;
-  const routes = [
-    { pattern: "$ROUTE.$METHOD($PATH, $HANDLER, ...)" },
-    { "metavariable-regex": { metavariable: "$METHOD", regex: `^(${ROUTE_METHODS})$` } }
-  ];
-  const handlerCall = `$ROUTE.$METHOD(..., (...) => {
-  ...
-  ${guard}(...)
-  ...
-}, ...)`;
-  const fileUse = `...
-$APP.use(..., ${guard}, ...)
-...`;
-  return {
-    targetRule: { patterns: routes },
-    violationRule: {
-      patterns: [
-        ...routes,
-        { "pattern-not": `$ROUTE.$METHOD(..., ${guard}, ...)` },
-        { "pattern-not-inside": fileUse },
-        { "pattern-not": handlerCall }
-      ]
-    }
-  };
-}
-
-// src/compilers/guard/fastapi.ts
-var ROUTE_METHODS2 = "^(get|post|put|patch|delete)$";
-function compileFastapiGuard(invariant) {
-  const { guard } = invariant.guard;
-  const routeDecorator = "@$ROUTER.$METHOD(...)";
-  const targetPatterns = [
-    { pattern: `${routeDecorator}
-def $HANDLER(...):
-  ...` },
-    { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS2 } }
-  ];
-  return {
-    targetRule: { patterns: targetPatterns },
-    violationRule: {
-      patterns: [
-        ...targetPatterns,
-        { "pattern-not": `${routeDecorator}
-def $HANDLER(..., $PARAM=Depends(${guard}), ...):
-  ...` },
-        {
-          "pattern-not": `@$ROUTER.$METHOD(..., dependencies=[..., Depends(${guard}), ...], ...)
-def $HANDLER(...):
-  ...`
-        },
-        { "pattern-not": `${routeDecorator}
-def $HANDLER(...):
-  ...
-  ${guard}(...)
-  ...` },
-        // A router dependency sits outside the handler, so only a statement sequence can enclose it.
-        { "pattern-not-inside": `...
-APIRouter(..., dependencies=[..., Depends(${guard}), ...], ...)
-...` }
-      ]
-    }
-  };
-}
-
-// src/compilers/guard/fastify.ts
-var ROUTE_METHOD = "^(get|post|put|patch|delete|head|options|all)$";
-var HOOK_EVENTS = ["preHandler", "onRequest"];
-function routeRegistrationPatterns() {
-  return [
-    {
-      patterns: [
-        { pattern: "$FASTIFY.$METHOD($PATH, $HANDLER, ...)" },
-        { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHOD } }
-      ]
-    },
-    { pattern: "$FASTIFY.route(...)" }
-  ];
-}
-function guardAppliedPatterns(guard) {
-  const guardCall = { pattern: `${guard}(...)` };
-  const guardOptions = HOOK_EVENTS.flatMap((option) => [
-    { pattern: `{ ..., ${option}: ${guard}, ... }` },
-    { pattern: `{ ..., ${option}: [..., ${guard}, ...], ... }` }
-  ]);
-  return [
-    {
-      patterns: [
-        { pattern: "$FASTIFY.$METHOD($PATH, $HANDLER)" },
-        { "metavariable-pattern": { metavariable: "$HANDLER", ...guardCall } }
-      ]
-    },
-    {
-      patterns: [
-        { pattern: "$FASTIFY.$METHOD($PATH, $OPTS, $HANDLER, ...)" },
-        { "metavariable-pattern": { metavariable: "$HANDLER", ...guardCall } }
-      ]
-    },
-    {
-      patterns: [
-        { pattern: "$FASTIFY.$METHOD($PATH, $OPTS, ...)" },
-        { "metavariable-pattern": { metavariable: "$OPTS", "pattern-either": guardOptions } }
-      ]
-    },
-    {
-      patterns: [
-        { pattern: "$FASTIFY.route($OPTS)" },
-        {
-          "metavariable-pattern": {
-            metavariable: "$OPTS",
-            "pattern-either": [...guardOptions, guardCall]
-          }
-        }
-      ]
-    }
-  ];
-}
-function routesAfterHook(event, guard) {
-  return [`$FASTIFY.addHook("${event}", ${guard});
-...`, `addHook("${event}", ${guard});
-...`].map((pattern) => ({
-    "pattern-not-inside": { pattern }
-  }));
-}
-function compileFastifyGuard(invariant) {
-  const { guard } = invariant.guard;
-  return {
-    targetRule: { "pattern-either": routeRegistrationPatterns() },
-    violationRule: {
-      patterns: [
-        { "pattern-either": routeRegistrationPatterns() },
-        ...HOOK_EVENTS.flatMap((event) => routesAfterHook(event, guard)),
-        ...guardAppliedPatterns(guard).map((applied) => ({ "pattern-not": applied }))
-      ]
-    }
-  };
-}
-
-// src/compilers/guard/nextjs.ts
-var HANDLER_METHODS = "^(GET|POST|PUT|PATCH|DELETE)$";
-var HANDLER_PATTERNS = [
-  "export async function $METHOD($...ARGS) { ... }",
-  "export function $METHOD($...ARGS) { ... }",
-  "export const $METHOD = async ($...ARGS) => { ... }",
-  "export const $METHOD = async ($...ARGS) => ...",
-  "export const $METHOD = ($...ARGS) => { ... }",
-  "export const $METHOD = ($...ARGS) => ..."
-];
-var ROUTE_FILE_GLOB = "route.[tj]s";
-var ROUTE_FILE_PATTERN = /(^|\/)route\.(ts|js|\[tj\]s|\*)$/;
-function routeFileGlobs(scope) {
-  const globs = scope.map((glob) => {
-    if (ROUTE_FILE_PATTERN.test(glob)) return glob;
-    let base = glob.replace(/\/+$/, "");
-    while (/\/[^/]*\*[^/]*$/.test(base)) base = base.slice(0, base.lastIndexOf("/"));
-    return base && base !== "**" ? `${base}/**/${ROUTE_FILE_GLOB}` : `**/${ROUTE_FILE_GLOB}`;
-  });
-  return [...new Set(globs)];
-}
-var HANDLER_MATCH = [
-  { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
-  { "metavariable-regex": { metavariable: "$METHOD", regex: HANDLER_METHODS } }
-];
-function guardShapes(guard) {
-  return [
-    `export async function $METHOD($...ARGS) {
-  ...
-  ${guard}(...)
-  ...
-}`,
-    `export function $METHOD($...ARGS) {
-  ...
-  ${guard}(...)
-  ...
-}`,
-    `export const $METHOD = async ($...ARGS) => {
-  ...
-  ${guard}(...)
-  ...
-}`,
-    `export const $METHOD = async ($...ARGS) => ${guard}(...)`,
-    `export const $METHOD = ($...ARGS) => {
-  ...
-  ${guard}(...)
-  ...
-}`,
-    `export const $METHOD = ($...ARGS) => ${guard}(...)`
-  ];
-}
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-function violationPatterns(guard) {
-  const patterns = [...HANDLER_MATCH];
-  if (guard.includes("$")) {
-    patterns.push({ "pattern-not-regex": `(?<![A-Za-z0-9_$.])${escapeRegExp(guard)}\\s*\\(` });
-  } else {
-    for (const shape of guardShapes(guard)) patterns.push({ "pattern-not": shape });
-  }
-  return { patterns };
-}
-function compileNextjsGuard(invariant) {
-  const paths = { include: routeFileGlobs(invariant.scope) };
-  return {
-    targetRule: { paths, patterns: HANDLER_MATCH },
-    violationRule: { paths, ...violationPatterns(invariant.guard.guard) }
-  };
-}
-
-// src/compilers/order.ts
-var DIRECT = (call) => [call];
-var JS_IF = (call) => ["if (...) {", "  ...", `  ${call}`, "  ...", "}"];
-var JS_TRY = (call) => ["try {", "  ...", `  ${call}`, "  ...", "} catch ($E) {", "  ...", "}"];
-var PYTHON_IF = (call) => ["if ...:", "  ...", `  ${call}`, "  ..."];
-var PYTHON_TRY = (call) => ["try:", "  ...", `  ${call}`, "  ...", "except $E:", "  ..."];
-function callContexts(language) {
-  return language === "python" ? [DIRECT, PYTHON_IF, PYTHON_TRY] : [DIRECT, JS_IF, JS_TRY];
-}
-function targetBodies(language, then) {
-  return callContexts(language).map((context) => ["$...B", ...context(then), "$...A"]);
-}
-function safeRegions(language, first, then) {
-  return callContexts(language).map((context) => ({ pattern: [...context(first), "...", then].join("\n") }));
-}
-function functions(language, statements) {
-  const body = statements.map((line) => `  ${line}`).join("\n");
-  if (language === "python") return [{ pattern: `def $FUNC(...):
-${body}` }];
-  return [
-    { pattern: `function $FUNC(...) {
-${body}
-}` },
-    {
-      patterns: [
-        { pattern: `(...) => {
-${body}
-}` },
-        {
-          "pattern-not-inside": {
-            "pattern-either": [
-              { pattern: "const $VAR = ..." },
-              { pattern: "let $VAR = ..." },
-              { pattern: "var $VAR = ..." }
-            ]
-          }
-        }
-      ]
-    }
-  ];
-}
-function compileOrder(invariant) {
-  const first = `${invariant.order.first}(...)`;
-  const then = `${invariant.order.then}(...)`;
-  const targets = targetBodies(invariant.language, then).flatMap(
-    (statements) => functions(invariant.language, statements)
-  );
-  return {
-    targetRule: { "pattern-either": targets },
-    violationRule: {
-      patterns: [
-        { pattern: then },
-        { "pattern-not-inside": { "pattern-either": safeRegions(invariant.language, first, then) } }
-      ]
-    }
-  };
-}
-
-// src/compilers/index.ts
-var OPENGREP_LANGUAGES = {
-  js: ["javascript", "typescript"],
-  python: ["python"]
-};
-function targetRuleId(invariantId) {
-  return `${invariantId}.target`;
-}
-function violationRuleId(invariantId) {
-  return `${invariantId}.violation`;
-}
-function compileParts(invariant) {
-  switch (invariant.kind) {
-    case "guard":
-      switch (invariant.guard.framework) {
-        case "express":
-          return compileExpressGuard(invariant);
-        case "fastify":
-          return compileFastifyGuard(invariant);
-        case "nextjs":
-          return compileNextjsGuard(invariant);
-        case "django":
-          return compileDjangoGuard(invariant);
-        case "fastapi":
-          return compileFastapiGuard(invariant);
-      }
-      break;
-    case "flow":
-      return compileFlow(invariant);
-    case "order":
-      return compileOrder(invariant);
-    case "forbidden":
-      return compileForbidden(invariant);
-  }
-}
-function compileInvariant(invariant) {
-  const parts = compileParts(invariant);
-  const common2 = {
-    languages: OPENGREP_LANGUAGES[invariant.language],
-    paths: { include: invariant.scope }
-  };
-  return {
-    target: {
-      id: targetRuleId(invariant.id),
-      message: `Target of invariant ${invariant.id}`,
-      severity: "INFO",
-      ...common2,
-      ...parts.targetRule
-    },
-    violation: {
-      id: violationRuleId(invariant.id),
-      message: `${invariant.id}: ${invariant.description}`,
-      severity: invariant.severity === "block" ? "ERROR" : "WARNING",
-      ...common2,
-      ...parts.violationRule
-    }
-  };
-}
-
-// src/engine/index.ts
-var import_yaml = __toESM(require_dist(), 1);
+// src/changed.ts
 import { execFile } from "node:child_process";
-import { createHash as createHash2, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join as join2, sep } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-var OPENGREP_VERSION = "2.1.0";
-var ASSETS = {
-  "linux-x64": {
-    name: "opengrep_linux_x86",
-    sha256: "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
-  },
-  "linux-arm64": {
-    name: "opengrep_linux_aarch64",
-    sha256: "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
-  },
-  "darwin-arm64": {
-    name: "opengrep_osx_arm64",
-    sha256: "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
-  },
-  "darwin-x64": {
-    name: "opengrep_osx_x86",
-    sha256: "4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da"
-  }
-};
-function opengrepAsset(platform, arch) {
-  const asset = ASSETS[`${platform}-${arch}`];
-  if (!asset) throw new InvariantError(`Opengrep ${OPENGREP_VERSION} has no binary for ${platform} ${arch}`);
-  return asset;
-}
-function opengrepCachePath(env) {
-  const cacheHome = env.XDG_CACHE_HOME || join2(env.HOME ?? homedir(), ".cache");
-  return join2(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
-}
-var ensured;
-function ensureOpengrep() {
-  ensured ??= install().catch((error62) => {
-    ensured = void 0;
-    throw error62;
-  });
-  return ensured;
-}
-async function scan(options) {
-  if (options.files?.length === 0) return [];
-  const binary = await ensureOpengrep();
-  const configDir = await mkdtemp(join2(tmpdir(), "invariant-rules-"));
-  try {
-    const configPath = join2(configDir, "rules.yml");
-    await writeFile(configPath, (0, import_yaml.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
-    const args = [
-      "scan",
-      // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
-      "--config",
-      configPath,
-      "--json",
-      "--no-rewrite-rule-ids",
-      "--force-exclude",
-      // The scanned repository must not be able to hide a violation from its own check.
-      "--disable-nosem",
-      "--x-ignore-semgrepignore-files",
-      ...(options.exclude ?? []).flatMap((glob) => ["--exclude", glob]),
-      "--",
-      ...options.files ?? ["."]
-    ];
-    const report = parseReport(await runOpengrep(binary, args, options.root));
-    return await toMatches(report, options.root);
-  } finally {
-    await rm(configDir, { recursive: true, force: true });
-  }
-}
-async function install() {
-  const asset = opengrepAsset(process.platform, process.arch);
-  const path3 = opengrepCachePath(process.env);
-  const cached2 = await sha256Of(path3);
-  if (cached2 === void 0) {
-    await download(asset, path3);
-    return path3;
-  }
-  if (cached2 !== asset.sha256) {
-    throw new InvariantError(`opengrep checksum mismatch for ${path3}: expected ${asset.sha256}, got ${cached2}`);
-  }
-  return path3;
-}
-async function download(asset, path3) {
-  const url2 = `https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${asset.name}`;
-  await mkdir(dirname(path3), { recursive: true });
-  const temporary = `${path3}.${randomUUID()}.tmp`;
-  try {
-    const response = await fetch(url2);
-    if (!response.ok || !response.body) {
-      throw new InvariantError(`could not download ${url2}: HTTP ${response.status} ${response.statusText}`);
-    }
-    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
-    const actual = await sha256Of(temporary);
-    if (actual !== asset.sha256) {
-      throw new InvariantError(`opengrep checksum mismatch for ${url2}: expected ${asset.sha256}, got ${actual}`);
-    }
-    await chmod(temporary, 493);
-    await rename(temporary, path3);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
-async function sha256Of(path3) {
-  const hash2 = createHash2("sha256");
-  try {
-    await pipeline(createReadStream(path3), hash2);
-  } catch (error62) {
-    if (error62.code === "ENOENT") return void 0;
-    throw error62;
-  }
-  return hash2.digest("hex");
-}
-var execFileAsync = promisify(execFile);
-async function runOpengrep(binary, args, root) {
-  try {
-    const { stdout, stderr } = await execFileAsync(binary, args, {
-      cwd: root,
-      maxBuffer: 64 * 1024 * 1024,
-      env: envWithoutEngineConfig()
-    });
-    return { code: 0, stdout, stderr };
-  } catch (error62) {
-    const failure2 = error62;
-    if (typeof failure2.code !== "number") throw new InvariantError(`could not run Opengrep: ${failure2.message}`);
-    return { code: failure2.code, stdout: failure2.stdout ?? "", stderr: failure2.stderr ?? "" };
-  }
-}
-function envWithoutEngineConfig() {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SEMGREP|OPENGREP)_/.test(name)));
-}
-function parseReport(run) {
-  let report;
-  try {
-    report = JSON.parse(run.stdout);
-  } catch {
-    throw new InvariantError(`Opengrep returned unparseable JSON (exit ${run.code}): ${run.stderr || run.stdout}`);
-  }
-  const failures = report.errors.filter((error62) => error62.level === "error").map((error62) => error62.message);
-  if (run.code !== 0 || failures.length > 0) {
-    throw new InvariantError(`Opengrep failed with exit code ${run.code}: ${failures.join("\n") || run.stderr}`);
-  }
-  return report;
-}
-async function toMatches(report, root) {
-  const buffers = /* @__PURE__ */ new Map();
-  const matches = [];
-  for (const result of report.results) {
-    let buffer = buffers.get(result.path);
-    if (buffer === void 0) {
-      buffer = await readFile(join2(root, result.path));
-      buffers.set(result.path, buffer);
-    }
-    matches.push({
-      ruleId: result.check_id,
-      file: result.path.split(sep).join("/"),
-      startLine: result.start.line,
-      endLine: result.end.line,
-      matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8")
-    });
-  }
-  return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
-}
-function compare(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 // src/schema/index.ts
-var import_yaml2 = __toESM(require_dist(), 1);
+var import_yaml = __toESM(require_dist(), 1);
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join as join3, resolve } from "node:path";
+import { basename, join as join2, resolve } from "node:path";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -12272,7 +11629,7 @@ __export(util_exports, {
   defineLazyInternal: () => defineLazyInternal,
   derived: () => derived,
   esc: () => esc,
-  escapeRegex: () => escapeRegex2,
+  escapeRegex: () => escapeRegex,
   explicitlyAborted: () => explicitlyAborted,
   extend: () => extend,
   finalizeIssue: () => finalizeIssue,
@@ -12617,7 +11974,7 @@ var primitiveTypes = /* @__PURE__ */ new Set([
   "symbol",
   "undefined"
 ]);
-function escapeRegex2(str) {
+function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function clone(inst, def, params) {
@@ -13672,7 +13029,7 @@ function emoji() {
 var ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
 var ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
 var mac = (delimiter) => {
-  const escapedDelim = escapeRegex2(delimiter ?? ":");
+  const escapedDelim = escapeRegex(delimiter ?? ":");
   return new RegExp(`^(?:[0-9A-F]{2}${escapedDelim}){5}[0-9A-F]{2}$|^(?:[0-9a-f]{2}${escapedDelim}){5}[0-9a-f]{2}$`);
 };
 var cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
@@ -14097,7 +13454,7 @@ var $ZodCheckUpperCase = /* @__PURE__ */ $constructor("$ZodCheckUpperCase", (ins
 });
 var $ZodCheckIncludes = /* @__PURE__ */ $constructor("$ZodCheckIncludes", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const escapedRegex = escapeRegex2(def.includes);
+  const escapedRegex = escapeRegex(def.includes);
   const pattern = new RegExp(typeof def.position === "number" ? `^.{${def.position},}${escapedRegex}` : escapedRegex);
   def.pattern = pattern;
   inst._zod.check = (payload) => {
@@ -14116,7 +13473,7 @@ var $ZodCheckIncludes = /* @__PURE__ */ $constructor("$ZodCheckIncludes", (inst,
 });
 var $ZodCheckStartsWith = /* @__PURE__ */ $constructor("$ZodCheckStartsWith", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const pattern = new RegExp(`^${escapeRegex2(def.prefix)}.*`);
+  const pattern = new RegExp(`^${escapeRegex(def.prefix)}.*`);
   def.pattern ?? (def.pattern = pattern);
   inst._zod.check = (payload) => {
     if (payload.value.startsWith(def.prefix))
@@ -14134,7 +13491,7 @@ var $ZodCheckStartsWith = /* @__PURE__ */ $constructor("$ZodCheckStartsWith", (i
 });
 var $ZodCheckEndsWith = /* @__PURE__ */ $constructor("$ZodCheckEndsWith", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const pattern = new RegExp(`.*${escapeRegex2(def.suffix)}$`);
+  const pattern = new RegExp(`.*${escapeRegex(def.suffix)}$`);
   def.pattern ?? (def.pattern = pattern);
   inst._zod.check = (payload) => {
     if (payload.value.endsWith(def.suffix))
@@ -16127,7 +15484,7 @@ var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
   inst._zod.values = valuesSet;
   defineLazyInternal(inst, "pattern", (zod) => {
     const patternValues = getEnumValues(zod.def.entries).filter((k) => propertyKeyTypes.has(typeof k));
-    return new RegExp(patternValues.length ? `^(${patternValues.map((o) => escapeRegex2(o.toString())).join("|")})$` : "^[^\\s\\S]$");
+    return new RegExp(patternValues.length ? `^(${patternValues.map((o) => escapeRegex(o.toString())).join("|")})$` : "^[^\\s\\S]$");
   });
   inst._zod.parse = (payload, _ctx) => {
     const input2 = payload.value;
@@ -16149,7 +15506,7 @@ var $ZodLiteral = /* @__PURE__ */ $constructor("$ZodLiteral", (inst, def) => {
   inst._zod.values = values;
   defineLazyInternal(inst, "pattern", (zod) => {
     const vals = zod.def.values;
-    return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex2(o) : o ? escapeRegex2(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
+    return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex(o) : o ? escapeRegex(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
   });
   inst._zod.parse = (payload, _ctx) => {
     const input2 = payload.value;
@@ -16545,7 +15902,7 @@ var $ZodTemplateLiteral = /* @__PURE__ */ $constructor("$ZodTemplateLiteral", (i
       }
       regexParts.push(cleanRegex(source));
     } else if (part === null || primitiveTypes.has(typeof part)) {
-      regexParts.push(escapeRegex2(`${part}`));
+      regexParts.push(escapeRegex(`${part}`));
     } else {
       throw new Error(`Invalid template literal part: ${part}`);
     }
@@ -31458,16 +30815,16 @@ var rejectedSchema = external_exports.preprocess(
 );
 function loadProject(root) {
   const absRoot = resolve(root);
-  const dir = join3(absRoot, ".invariant");
+  const dir = join2(absRoot, ".invariant");
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
     throw new InvariantError(`no .invariant/ directory in ${absRoot}; run invariant init`);
   }
   return {
     root: absRoot,
-    config: loadFile(".invariant/config.yml", join3(dir, "config.yml"), configSchema),
-    invariants: loadInvariants(join3(dir, "invariants")),
-    baseline: loadJsonFile(".invariant/baseline.json", join3(dir, "baseline.json"), baselineSchema),
-    rejected: loadFile(".invariant/rejected.yml", join3(dir, "rejected.yml"), rejectedSchema)
+    config: loadFile(".invariant/config.yml", join2(dir, "config.yml"), configSchema),
+    invariants: loadInvariants(join2(dir, "invariants")),
+    baseline: loadJsonFile(".invariant/baseline.json", join2(dir, "baseline.json"), baselineSchema),
+    rejected: loadFile(".invariant/rejected.yml", join2(dir, "rejected.yml"), rejectedSchema)
   };
 }
 function parseInvariant(file2, text) {
@@ -31489,7 +30846,7 @@ function invariantToYaml(invariant) {
     ...invariant.owner === void 0 ? {} : { owner: invariant.owner },
     [invariant.kind]: paramsBlock(invariant)
   };
-  return (0, import_yaml2.stringify)(doc);
+  return (0, import_yaml.stringify)(doc);
 }
 function paramsBlock(invariant) {
   if (invariant.kind === "guard") return invariant.guard;
@@ -31503,7 +30860,7 @@ function loadInvariants(dir) {
   if (!stat.isDirectory()) throw new InvariantFileError(".invariant/invariants", "(root)", "must be a directory");
   return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.name.endsWith(".yml")).map((entry) => entry.name).sort((a, b) => a.localeCompare(b)).map((name) => {
     const label = `.invariant/invariants/${name}`;
-    return parseInvariant(label, readRequired(label, join3(dir, name)));
+    return parseInvariant(label, readRequired(label, join2(dir, name)));
   }).sort(byId);
 }
 function byId(a, b) {
@@ -31532,7 +30889,7 @@ function readRequired(label, path3) {
 function parseYamlFile(label, text, schema) {
   let doc;
   try {
-    doc = (0, import_yaml2.parse)(text);
+    doc = (0, import_yaml.parse)(text);
   } catch (err) {
     throw new InvariantFileError(label, "(root)", messageOf(err));
   }
@@ -31554,6 +30911,714 @@ function invalidFile(label, error62) {
 function fieldOf(issue2) {
   if (issue2.code === "unrecognized_keys") return [...issue2.path, ...issue2.keys].join(".");
   return issue2.path.findLast((segment) => typeof segment === "string") ?? "(root)";
+}
+
+// src/scope.ts
+var REGEXP_SPECIAL = "\\^$.*+?()[]{}|";
+function isExcluded(path3, exclude) {
+  return exclude.some((glob) => globToRegExp(glob).test(path3));
+}
+function matchesScope(path3, scope, exclude) {
+  return scope.some((glob) => globToRegExp(glob).test(path3)) && !isExcluded(path3, exclude);
+}
+function globToRegExp(glob) {
+  let source = "";
+  for (let index = 0; index < glob.length; index++) {
+    const char = glob.charAt(index);
+    if (char === "*" && glob.charAt(index + 1) === "*") {
+      index++;
+      if (glob.charAt(index + 1) === "/") {
+        index++;
+        source += "(?:.*/)?";
+      } else {
+        source += ".*";
+      }
+    } else if (char === "*") {
+      source += "[^/]*";
+    } else if (char === "?") {
+      source += "[^/]";
+    } else {
+      source += REGEXP_SPECIAL.includes(char) ? `\\${char}` : char;
+    }
+  }
+  return new RegExp(`^${source}$`);
+}
+
+// src/changed.ts
+var execFileAsync = promisify(execFile);
+async function changedFiles(root) {
+  const { exclude } = loadProject(root).config;
+  return parseStatus(await gitStatus(root)).filter((path3) => !isExcluded(path3, exclude));
+}
+async function gitStatus(root) {
+  try {
+    const { stdout } = await execFileAsync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], {
+      cwd: root
+    });
+    return stdout;
+  } catch (error62) {
+    const failure2 = error62;
+    throw new InvariantError(`cannot list the changed files: ${(failure2.stderr || failure2.message).trim()}`);
+  }
+}
+function parseStatus(stdout) {
+  const records = stdout.split("\0");
+  const files = [];
+  for (let index = 0; index < records.length; index++) {
+    const record2 = records[index];
+    if (!record2) continue;
+    if (index + 1 < records.length && /[RC]/.test(record2.slice(0, 2))) index++;
+    if (record2.slice(0, 2).includes("D")) continue;
+    files.push(record2.slice(3));
+  }
+  return files;
+}
+
+// src/compilers/catalog.ts
+var SINK_CATALOG = {
+  js: {
+    log: [
+      "console.log(...)",
+      "console.info(...)",
+      "console.warn(...)",
+      "console.error(...)",
+      "console.debug(...)",
+      "logger.log(...)",
+      "logger.info(...)",
+      "logger.warn(...)",
+      "logger.error(...)",
+      "logger.debug(...)",
+      "log.log(...)",
+      "log.info(...)",
+      "log.warn(...)",
+      "log.error(...)",
+      "log.debug(...)"
+    ],
+    "http-response": [
+      "res.json(...)",
+      "res.send(...)",
+      "reply.send(...)",
+      "Response.json(...)",
+      "NextResponse.json(...)"
+    ],
+    analytics: ["analytics.track(...)", "posthog.capture(...)", "mixpanel.track(...)"],
+    "error-report": [
+      "Sentry.captureException(...)",
+      "Sentry.captureMessage(...)",
+      "Sentry.setUser(...)",
+      "Sentry.setContext(...)"
+    ]
+  },
+  python: {
+    log: [
+      "logging.debug(...)",
+      "logging.info(...)",
+      "logging.warning(...)",
+      "logging.error(...)",
+      "logging.exception(...)",
+      "logging.critical(...)",
+      "logger.debug(...)",
+      "logger.info(...)",
+      "logger.warning(...)",
+      "logger.error(...)",
+      "logger.exception(...)",
+      "logger.critical(...)",
+      "print(...)"
+    ],
+    "http-response": ["JsonResponse(...)", "HttpResponse(...)", "JSONResponse(...)"],
+    analytics: ["analytics.track(...)", "posthog.capture(...)"],
+    "error-report": [
+      "sentry_sdk.capture_exception(...)",
+      "sentry_sdk.capture_message(...)",
+      "sentry_sdk.set_user(...)",
+      "sentry_sdk.set_context(...)"
+    ]
+  }
+};
+
+// src/compilers/flow.ts
+function compileFlow(invariant) {
+  const sinks = invariant.flow.sinks.flatMap((sink) => SINK_CATALOG[invariant.language][sink]);
+  return {
+    targetRule: { patterns: [{ "pattern-either": sinks.map((pattern) => ({ pattern })) }] },
+    violationRule: {
+      mode: "taint",
+      "pattern-sources": invariant.flow.sources.flatMap((field) => [
+        { pattern: `$X.${field}` },
+        { pattern: `$X["${field}"]` }
+      ]),
+      "pattern-sinks": sinks.map((pattern) => ({ pattern }))
+    }
+  };
+}
+
+// src/compilers/forbidden.ts
+var TARGET_PATTERN = "(?s)\\A";
+function splitCall(call) {
+  const dot = call.lastIndexOf(".");
+  if (dot === -1) return void 0;
+  return { module: call.slice(0, dot), method: call.slice(dot + 1) };
+}
+function escapeRegex2(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function moduleRegex(module, language) {
+  const escaped = escapeRegex2(module);
+  return language === "js" ? `^(node:)?${escaped}$` : `^${escaped}$`;
+}
+function namespacePatterns(language, call) {
+  const importPatterns = language === "js" ? [
+    'import * as $NAMESPACE from "$MODULE"\n...',
+    'import $NAMESPACE from "$MODULE"\n...',
+    'const $NAMESPACE = require("$MODULE")\n...'
+  ] : ["import $MODULE as $NAMESPACE\n..."];
+  return importPatterns.map((patternInside) => ({
+    patterns: [
+      { "pattern-inside": patternInside },
+      { "metavariable-regex": { metavariable: "$MODULE", regex: moduleRegex(call.module, language) } },
+      { pattern: `$NAMESPACE.${call.method}(...)` }
+    ]
+  }));
+}
+function violationRule(invariant) {
+  const { call } = invariant.forbidden;
+  const dotted = splitCall(call);
+  const alternatives = [{ pattern: `${call}(...)` }];
+  if (dotted) alternatives.push(...namespacePatterns(invariant.language, dotted));
+  return { "pattern-either": alternatives };
+}
+function compileForbidden(invariant) {
+  return {
+    targetRule: { "pattern-regex": TARGET_PATTERN },
+    violationRule: violationRule(invariant)
+  };
+}
+
+// src/compilers/guard/django.ts
+var HANDLER = "def $HANDLER($FIRST, $...ARGS):\n  ...";
+function handlerPatterns() {
+  return [{ pattern: HANDLER }, { "metavariable-regex": { metavariable: "$FIRST", regex: "^request$" } }];
+}
+function compileDjangoGuard(invariant) {
+  const guard = invariant.guard.guard;
+  return {
+    targetRule: { patterns: handlerPatterns() },
+    violationRule: {
+      patterns: [
+        ...handlerPatterns(),
+        // Each negative binds its own metavariables, and the call comes first: Opengrep ignores the exclusions otherwise.
+        { "pattern-not-inside": `def $CALLER($...CALLER_ARGS):
+  ...
+  ${guard}(...)` },
+        { "pattern-not-inside": `@${guard}
+def $DECORATED($...DECORATED_ARGS):
+  ...` },
+        { "pattern-not-inside": `@${guard}(...)
+def $DECORATOR_CALL($...DECORATOR_CALL_ARGS):
+  ...` }
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/express.ts
+var ROUTE_METHODS = "get|post|put|patch|delete";
+function compileExpressGuard(invariant) {
+  const guard = invariant.guard.guard;
+  const routes = [
+    { pattern: "$ROUTE.$METHOD($PATH, $HANDLER, ...)" },
+    { "metavariable-regex": { metavariable: "$METHOD", regex: `^(${ROUTE_METHODS})$` } }
+  ];
+  const handlerCall = `$ROUTE.$METHOD(..., (...) => {
+  ...
+  ${guard}(...)
+  ...
+}, ...)`;
+  const fileUse = `...
+$APP.use(..., ${guard}, ...)
+...`;
+  return {
+    targetRule: { patterns: routes },
+    violationRule: {
+      patterns: [
+        ...routes,
+        { "pattern-not": `$ROUTE.$METHOD(..., ${guard}, ...)` },
+        { "pattern-not-inside": fileUse },
+        { "pattern-not": handlerCall }
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/fastapi.ts
+var ROUTE_METHODS2 = "^(get|post|put|patch|delete)$";
+function compileFastapiGuard(invariant) {
+  const { guard } = invariant.guard;
+  const routeDecorator = "@$ROUTER.$METHOD(...)";
+  const targetPatterns = [
+    { pattern: `${routeDecorator}
+def $HANDLER(...):
+  ...` },
+    { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS2 } }
+  ];
+  return {
+    targetRule: { patterns: targetPatterns },
+    violationRule: {
+      patterns: [
+        ...targetPatterns,
+        { "pattern-not": `${routeDecorator}
+def $HANDLER(..., $PARAM=Depends(${guard}), ...):
+  ...` },
+        {
+          "pattern-not": `@$ROUTER.$METHOD(..., dependencies=[..., Depends(${guard}), ...], ...)
+def $HANDLER(...):
+  ...`
+        },
+        { "pattern-not": `${routeDecorator}
+def $HANDLER(...):
+  ...
+  ${guard}(...)
+  ...` },
+        // A router dependency sits outside the handler, so only a statement sequence can enclose it.
+        { "pattern-not-inside": `...
+APIRouter(..., dependencies=[..., Depends(${guard}), ...], ...)
+...` }
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/fastify.ts
+var ROUTE_METHOD = "^(get|post|put|patch|delete|head|options|all)$";
+var HOOK_EVENTS = ["preHandler", "onRequest"];
+function routeRegistrationPatterns() {
+  return [
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $HANDLER, ...)" },
+        { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHOD } }
+      ]
+    },
+    { pattern: "$FASTIFY.route(...)" }
+  ];
+}
+function guardAppliedPatterns(guard) {
+  const guardCall = { pattern: `${guard}(...)` };
+  const guardOptions = HOOK_EVENTS.flatMap((option) => [
+    { pattern: `{ ..., ${option}: ${guard}, ... }` },
+    { pattern: `{ ..., ${option}: [..., ${guard}, ...], ... }` }
+  ]);
+  return [
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $HANDLER)" },
+        { "metavariable-pattern": { metavariable: "$HANDLER", ...guardCall } }
+      ]
+    },
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $OPTS, $HANDLER, ...)" },
+        { "metavariable-pattern": { metavariable: "$HANDLER", ...guardCall } }
+      ]
+    },
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $OPTS, ...)" },
+        { "metavariable-pattern": { metavariable: "$OPTS", "pattern-either": guardOptions } }
+      ]
+    },
+    {
+      patterns: [
+        { pattern: "$FASTIFY.route($OPTS)" },
+        {
+          "metavariable-pattern": {
+            metavariable: "$OPTS",
+            "pattern-either": [...guardOptions, guardCall]
+          }
+        }
+      ]
+    }
+  ];
+}
+function routesAfterHook(event, guard) {
+  return [`$FASTIFY.addHook("${event}", ${guard});
+...`, `addHook("${event}", ${guard});
+...`].map((pattern) => ({
+    "pattern-not-inside": { pattern }
+  }));
+}
+function compileFastifyGuard(invariant) {
+  const { guard } = invariant.guard;
+  return {
+    targetRule: { "pattern-either": routeRegistrationPatterns() },
+    violationRule: {
+      patterns: [
+        { "pattern-either": routeRegistrationPatterns() },
+        ...HOOK_EVENTS.flatMap((event) => routesAfterHook(event, guard)),
+        ...guardAppliedPatterns(guard).map((applied) => ({ "pattern-not": applied }))
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/nextjs.ts
+var HANDLER_METHODS = "^(GET|POST|PUT|PATCH|DELETE)$";
+var HANDLER_PATTERNS = [
+  "export async function $METHOD($...ARGS) { ... }",
+  "export function $METHOD($...ARGS) { ... }",
+  "export const $METHOD = async ($...ARGS) => { ... }",
+  "export const $METHOD = async ($...ARGS) => ...",
+  "export const $METHOD = ($...ARGS) => { ... }",
+  "export const $METHOD = ($...ARGS) => ..."
+];
+var ROUTE_FILE_GLOB = "route.[tj]s";
+var ROUTE_FILE_PATTERN = /(^|\/)route\.(ts|js|\[tj\]s|\*)$/;
+function routeFileGlobs(scope) {
+  const globs = scope.map((glob) => {
+    if (ROUTE_FILE_PATTERN.test(glob)) return glob;
+    let base = glob.replace(/\/+$/, "");
+    while (/\/[^/]*\*[^/]*$/.test(base)) base = base.slice(0, base.lastIndexOf("/"));
+    return base && base !== "**" ? `${base}/**/${ROUTE_FILE_GLOB}` : `**/${ROUTE_FILE_GLOB}`;
+  });
+  return [...new Set(globs)];
+}
+var HANDLER_MATCH = [
+  { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
+  { "metavariable-regex": { metavariable: "$METHOD", regex: HANDLER_METHODS } }
+];
+function guardShapes(guard) {
+  return [
+    `export async function $METHOD($...ARGS) {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export function $METHOD($...ARGS) {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export const $METHOD = async ($...ARGS) => {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export const $METHOD = async ($...ARGS) => ${guard}(...)`,
+    `export const $METHOD = ($...ARGS) => {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export const $METHOD = ($...ARGS) => ${guard}(...)`
+  ];
+}
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function violationPatterns(guard) {
+  const patterns = [...HANDLER_MATCH];
+  if (guard.includes("$")) {
+    patterns.push({ "pattern-not-regex": `(?<![A-Za-z0-9_$.])${escapeRegExp(guard)}\\s*\\(` });
+  } else {
+    for (const shape of guardShapes(guard)) patterns.push({ "pattern-not": shape });
+  }
+  return { patterns };
+}
+function compileNextjsGuard(invariant) {
+  const paths = { include: routeFileGlobs(invariant.scope) };
+  return {
+    targetRule: { paths, patterns: HANDLER_MATCH },
+    violationRule: { paths, ...violationPatterns(invariant.guard.guard) }
+  };
+}
+
+// src/compilers/order.ts
+var DIRECT = (call) => [call];
+var JS_IF = (call) => ["if (...) {", "  ...", `  ${call}`, "  ...", "}"];
+var JS_TRY = (call) => ["try {", "  ...", `  ${call}`, "  ...", "} catch ($E) {", "  ...", "}"];
+var PYTHON_IF = (call) => ["if ...:", "  ...", `  ${call}`, "  ..."];
+var PYTHON_TRY = (call) => ["try:", "  ...", `  ${call}`, "  ...", "except $E:", "  ..."];
+function callContexts(language) {
+  return language === "python" ? [DIRECT, PYTHON_IF, PYTHON_TRY] : [DIRECT, JS_IF, JS_TRY];
+}
+function targetBodies(language, then) {
+  return callContexts(language).map((context) => ["$...B", ...context(then), "$...A"]);
+}
+function safeRegions(language, first, then) {
+  return callContexts(language).map((context) => ({ pattern: [...context(first), "...", then].join("\n") }));
+}
+function functions(language, statements) {
+  const body = statements.map((line) => `  ${line}`).join("\n");
+  if (language === "python") return [{ pattern: `def $FUNC(...):
+${body}` }];
+  return [
+    { pattern: `function $FUNC(...) {
+${body}
+}` },
+    {
+      patterns: [
+        { pattern: `(...) => {
+${body}
+}` },
+        {
+          "pattern-not-inside": {
+            "pattern-either": [
+              { pattern: "const $VAR = ..." },
+              { pattern: "let $VAR = ..." },
+              { pattern: "var $VAR = ..." }
+            ]
+          }
+        }
+      ]
+    }
+  ];
+}
+function compileOrder(invariant) {
+  const first = `${invariant.order.first}(...)`;
+  const then = `${invariant.order.then}(...)`;
+  const targets = targetBodies(invariant.language, then).flatMap(
+    (statements) => functions(invariant.language, statements)
+  );
+  return {
+    targetRule: { "pattern-either": targets },
+    violationRule: {
+      patterns: [
+        { pattern: then },
+        { "pattern-not-inside": { "pattern-either": safeRegions(invariant.language, first, then) } }
+      ]
+    }
+  };
+}
+
+// src/compilers/index.ts
+var OPENGREP_LANGUAGES = {
+  js: ["javascript", "typescript"],
+  python: ["python"]
+};
+function targetRuleId(invariantId) {
+  return `${invariantId}.target`;
+}
+function violationRuleId(invariantId) {
+  return `${invariantId}.violation`;
+}
+function compileParts(invariant) {
+  switch (invariant.kind) {
+    case "guard":
+      switch (invariant.guard.framework) {
+        case "express":
+          return compileExpressGuard(invariant);
+        case "fastify":
+          return compileFastifyGuard(invariant);
+        case "nextjs":
+          return compileNextjsGuard(invariant);
+        case "django":
+          return compileDjangoGuard(invariant);
+        case "fastapi":
+          return compileFastapiGuard(invariant);
+      }
+      break;
+    case "flow":
+      return compileFlow(invariant);
+    case "order":
+      return compileOrder(invariant);
+    case "forbidden":
+      return compileForbidden(invariant);
+  }
+}
+function compileInvariant(invariant) {
+  const parts = compileParts(invariant);
+  const common2 = {
+    languages: OPENGREP_LANGUAGES[invariant.language],
+    paths: { include: invariant.scope }
+  };
+  return {
+    target: {
+      id: targetRuleId(invariant.id),
+      message: `Target of invariant ${invariant.id}`,
+      severity: "INFO",
+      ...common2,
+      ...parts.targetRule
+    },
+    violation: {
+      id: violationRuleId(invariant.id),
+      message: `${invariant.id}: ${invariant.description}`,
+      severity: invariant.severity === "block" ? "ERROR" : "WARNING",
+      ...common2,
+      ...parts.violationRule
+    }
+  };
+}
+
+// src/engine/index.ts
+var import_yaml2 = __toESM(require_dist(), 1);
+import { execFile as execFile2 } from "node:child_process";
+import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join as join3, sep } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify as promisify2 } from "node:util";
+var OPENGREP_VERSION = "2.1.0";
+var ASSETS = {
+  "linux-x64": {
+    name: "opengrep_linux_x86",
+    sha256: "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+  },
+  "linux-arm64": {
+    name: "opengrep_linux_aarch64",
+    sha256: "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
+  },
+  "darwin-arm64": {
+    name: "opengrep_osx_arm64",
+    sha256: "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
+  },
+  "darwin-x64": {
+    name: "opengrep_osx_x86",
+    sha256: "4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da"
+  }
+};
+function opengrepAsset(platform, arch) {
+  const asset = ASSETS[`${platform}-${arch}`];
+  if (!asset) throw new InvariantError(`Opengrep ${OPENGREP_VERSION} has no binary for ${platform} ${arch}`);
+  return asset;
+}
+function opengrepCachePath(env) {
+  const cacheHome = env.XDG_CACHE_HOME || join3(env.HOME ?? homedir(), ".cache");
+  return join3(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
+}
+var ensured;
+function ensureOpengrep() {
+  ensured ??= install().catch((error62) => {
+    ensured = void 0;
+    throw error62;
+  });
+  return ensured;
+}
+async function scan(options) {
+  if (options.files?.length === 0) return [];
+  const binary = await ensureOpengrep();
+  const configDir = await mkdtemp(join3(tmpdir(), "invariant-rules-"));
+  try {
+    const configPath = join3(configDir, "rules.yml");
+    await writeFile(configPath, (0, import_yaml2.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
+    const args = [
+      "scan",
+      // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
+      "--config",
+      configPath,
+      "--json",
+      "--no-rewrite-rule-ids",
+      "--force-exclude",
+      // The scanned repository must not be able to hide a violation from its own check.
+      "--disable-nosem",
+      "--x-ignore-semgrepignore-files",
+      ...(options.exclude ?? []).flatMap((glob) => ["--exclude", glob]),
+      "--",
+      ...options.files ?? ["."]
+    ];
+    const report = parseReport(await runOpengrep(binary, args, options.root));
+    return await toMatches(report, options.root);
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
+  }
+}
+async function install() {
+  const asset = opengrepAsset(process.platform, process.arch);
+  const path3 = opengrepCachePath(process.env);
+  const cached2 = await sha256Of(path3);
+  if (cached2 === void 0) {
+    await download(asset, path3);
+    return path3;
+  }
+  if (cached2 !== asset.sha256) {
+    throw new InvariantError(`opengrep checksum mismatch for ${path3}: expected ${asset.sha256}, got ${cached2}`);
+  }
+  return path3;
+}
+async function download(asset, path3) {
+  const url2 = `https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${asset.name}`;
+  await mkdir(dirname(path3), { recursive: true });
+  const temporary = `${path3}.${randomUUID()}.tmp`;
+  try {
+    const response = await fetch(url2);
+    if (!response.ok || !response.body) {
+      throw new InvariantError(`could not download ${url2}: HTTP ${response.status} ${response.statusText}`);
+    }
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
+    const actual = await sha256Of(temporary);
+    if (actual !== asset.sha256) {
+      throw new InvariantError(`opengrep checksum mismatch for ${url2}: expected ${asset.sha256}, got ${actual}`);
+    }
+    await chmod(temporary, 493);
+    await rename(temporary, path3);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+async function sha256Of(path3) {
+  const hash2 = createHash2("sha256");
+  try {
+    await pipeline(createReadStream(path3), hash2);
+  } catch (error62) {
+    if (error62.code === "ENOENT") return void 0;
+    throw error62;
+  }
+  return hash2.digest("hex");
+}
+var execFileAsync2 = promisify2(execFile2);
+async function runOpengrep(binary, args, root) {
+  try {
+    const { stdout, stderr } = await execFileAsync2(binary, args, {
+      cwd: root,
+      maxBuffer: 64 * 1024 * 1024,
+      env: envWithoutEngineConfig()
+    });
+    return { code: 0, stdout, stderr };
+  } catch (error62) {
+    const failure2 = error62;
+    if (typeof failure2.code !== "number") throw new InvariantError(`could not run Opengrep: ${failure2.message}`);
+    return { code: failure2.code, stdout: failure2.stdout ?? "", stderr: failure2.stderr ?? "" };
+  }
+}
+function envWithoutEngineConfig() {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SEMGREP|OPENGREP)_/.test(name)));
+}
+function parseReport(run) {
+  let report;
+  try {
+    report = JSON.parse(run.stdout);
+  } catch {
+    throw new InvariantError(`Opengrep returned unparseable JSON (exit ${run.code}): ${run.stderr || run.stdout}`);
+  }
+  const failures = report.errors.filter((error62) => error62.level === "error").map((error62) => error62.message);
+  if (run.code !== 0 || failures.length > 0) {
+    throw new InvariantError(`Opengrep failed with exit code ${run.code}: ${failures.join("\n") || run.stderr}`);
+  }
+  return report;
+}
+async function toMatches(report, root) {
+  const buffers = /* @__PURE__ */ new Map();
+  const matches = [];
+  for (const result of report.results) {
+    let buffer = buffers.get(result.path);
+    if (buffer === void 0) {
+      buffer = await readFile(join3(root, result.path));
+      buffers.set(result.path, buffer);
+    }
+    matches.push({
+      ruleId: result.check_id,
+      file: result.path.split(sep).join("/"),
+      startLine: result.start.line,
+      endLine: result.end.line,
+      matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8")
+    });
+  }
+  return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 // src/checker/index.ts
@@ -31668,17 +31733,30 @@ function registerCheck(program2) {
   });
 }
 async function runCheckCommand(root, opts) {
-  if (opts.updateBaseline) return updateBaselineEntries(root, [...new Set(opts.updateBaseline)]);
-  const result = await runCheck({ root });
+  if (opts.updateBaseline) return updateBaselineEntries(root, [...new Set(opts.updateBaseline)], opts.json);
+  const files = opts.changed ? await changedScopeFiles(root) : void 0;
+  if (files) process.stderr.write(`Partial scan of ${files.length} changed files; CI scans the full repository.
+`);
+  const result = await runCheck({ root, files });
   if (opts.json) printJson(result);
   else process.stdout.write(formatCheck(result));
   return result.result === "fail" ? 1 : 0;
 }
-async function updateBaselineEntries(root, ids) {
+async function changedScopeFiles(root) {
+  const project = loadProject(root);
+  const exclude = project.config.exclude;
+  const files = await changedFiles(root);
+  return files.filter((file2) => project.invariants.some((invariant) => matchesScope(file2, invariant.scope, exclude)));
+}
+async function updateBaselineEntries(root, ids, json2) {
   const project = loadProject(root);
   const result = await runCheck({ root, ids });
   const updated = updateBaseline(project.baseline, ids, result.violations);
   writeBaseline(project.root, updated);
+  if (json2) {
+    printJson(updated);
+    return 0;
+  }
   const counts = /* @__PURE__ */ new Map();
   for (const entry of updated.entries) counts.set(entry.invariant, (counts.get(entry.invariant) ?? 0) + 1);
   for (const id of ids) {
