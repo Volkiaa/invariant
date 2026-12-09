@@ -31131,8 +31131,151 @@ async function extract3(_root, _exclude) {
 }
 
 // src/extractors/fastapi.ts
-async function extract4(_root, _exclude) {
-  throw notImplemented("extractors.fastapi");
+var ROUTE_METHODS = "^(get|post|put|patch|delete)$";
+var DOTTED_CALLEE = "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$";
+var HANDLER_RULE = "fastapi-handler";
+var BODY_CALL_RULE = "fastapi-body-call";
+var ROUTER_RULE = "fastapi-router";
+var MODEL_RULE = "fastapi-model";
+var DECORATOR2 = /^@[A-Za-z_][\w.]*\.([A-Za-z_]\w*)\(\s*(["'])(.*?)\2/;
+var DEF_LINE2 = /^\s*(?:async\s+)?def\s/;
+var PREFIX = /prefix\s*=\s*(["'])(.*?)\1/;
+var CLASS_NAME = /^\s*class\s+([A-Za-z_]\w*)/;
+var FIELD2 = /^([ \t]+)([A-Za-z_]\w*)\s*:/;
+var DEPENDS = /Depends\(\s*([A-Za-z_][\w.]*)\s*\)/g;
+var RULE_PACK2 = [
+  {
+    id: HANDLER_RULE,
+    languages: ["python"],
+    message: "A FastAPI handler decorated with a route method.",
+    severity: "INFO",
+    patterns: [
+      { pattern: "@$ROUTER.$METHOD($PATH, ...)\ndef $HANDLER(...):\n  ..." },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS } },
+      { "metavariable-regex": { metavariable: "$PATH", regex: `^["']` } }
+    ]
+  },
+  {
+    id: BODY_CALL_RULE,
+    languages: ["python"],
+    message: "A call in the body of a FastAPI handler.",
+    severity: "INFO",
+    patterns: [
+      { "pattern-inside": "@$ROUTER.$METHOD(...)\ndef $HANDLER(...):\n  ..." },
+      { "pattern-inside": "$CALLEE(...)" },
+      { pattern: "$CALLEE" },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS } },
+      { "metavariable-regex": { metavariable: "$CALLEE", regex: DOTTED_CALLEE } }
+    ]
+  },
+  { id: ROUTER_RULE, languages: ["python"], message: "A FastAPI router.", severity: "INFO", pattern: "APIRouter(...)" },
+  {
+    id: MODEL_RULE,
+    languages: ["python"],
+    message: "A Pydantic model.",
+    severity: "INFO",
+    pattern: "class $MODEL(BaseModel):\n  ..."
+  }
+];
+async function extract4(root, exclude) {
+  const matches = await scan({ rules: RULE_PACK2, root, exclude });
+  const handlerMatches = matches.filter((match) => match.ruleId === HANDLER_RULE);
+  const routers = firstRouterByFile(matches.filter((match) => match.ruleId === ROUTER_RULE));
+  const calls = bodyCalls(
+    handlerMatches,
+    matches.filter((match) => match.ruleId === BODY_CALL_RULE)
+  );
+  return {
+    handlers: handlerMatches.map((match) => {
+      const location = locationOf(match);
+      return handlerFact2(match, routers.get(match.file), calls.get(location) ?? /* @__PURE__ */ new Set());
+    }),
+    models: matches.filter((match) => match.ruleId === MODEL_RULE).map(modelFact2)
+  };
+}
+function firstRouterByFile(matches) {
+  const routers = /* @__PURE__ */ new Map();
+  for (const match of matches) {
+    if (!routers.has(match.file)) {
+      routers.set(match.file, {
+        prefix: PREFIX.exec(match.matchedText)?.[2] ?? "",
+        guards: dependencies(match.matchedText)
+      });
+    }
+  }
+  return routers;
+}
+function bodyCalls(handlerMatches, callMatches) {
+  const calls = /* @__PURE__ */ new Map();
+  const handlerAtLine = /* @__PURE__ */ new Map();
+  for (const handler of handlerMatches) {
+    const location = locationOf(handler);
+    const callees2 = /* @__PURE__ */ new Set();
+    calls.set(location, callees2);
+    const firstBodyLine = handler.startLine + headerLineCount(handler.matchedText);
+    for (let line = firstBodyLine; line <= handler.endLine; line += 1) {
+      handlerAtLine.set(`${handler.file}:${line}`, location);
+    }
+  }
+  for (const call of callMatches) {
+    const location = handlerAtLine.get(locationOf(call));
+    const callees2 = location === void 0 ? void 0 : calls.get(location);
+    if (callees2 === void 0 || call.matchedText === "Depends") continue;
+    callees2.add(call.matchedText);
+  }
+  return calls;
+}
+function headerLineCount(text) {
+  return text.split("\n").findIndex((line) => DEF_LINE2.test(line)) + 1;
+}
+function handlerFact2(match, router, calls) {
+  const decorator = parseDecorator(match.matchedText, locationOf(match));
+  const guards = [...dependencies(match.matchedText), ...router?.guards ?? [], ...calls];
+  return {
+    framework: "fastapi",
+    file: match.file,
+    line: match.startLine,
+    method: decorator.method,
+    route: router === void 0 ? decorator.route : withPrefix(router.prefix, decorator.route),
+    guards: [...new Set(guards)],
+    calls: [...calls],
+    snippet: match.matchedText
+  };
+}
+function parseDecorator(text, at) {
+  const match = DECORATOR2.exec(text);
+  if (match?.[1] === void 0 || match[3] === void 0) {
+    throw new InvariantError(`could not read the route decorator at ${at}`);
+  }
+  return { method: match[1].toUpperCase(), route: match[3] };
+}
+function withPrefix(prefix, route) {
+  if (prefix === "") return route;
+  const base = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+  return `${base}${route.startsWith("/") ? route : `/${route}`}`;
+}
+function dependencies(text) {
+  const names = [];
+  for (const match of text.matchAll(DEPENDS)) {
+    const name = match[1];
+    if (name !== void 0) names.push(name);
+  }
+  return names;
+}
+function modelFact2(match) {
+  const lines = match.matchedText.split("\n");
+  const name = CLASS_NAME.exec(lines[0] ?? "")?.[1];
+  if (name === void 0) throw new InvariantError(`could not read the model name at ${locationOf(match)}`);
+  const body = lines.slice(1).filter((line) => line.trim() !== "");
+  const indent = /^([ \t]+)\S/.exec(body[0] ?? "")?.[1] ?? "";
+  const fields = body.flatMap((line) => {
+    const field = FIELD2.exec(line);
+    return field !== null && field[1] === indent && field[2] !== void 0 ? [field[2]] : [];
+  });
+  return { file: match.file, line: match.startLine, name, fields };
+}
+function locationOf(match) {
+  return `${match.file}:${match.startLine}`;
 }
 
 // src/extractors/fastify.ts
@@ -31150,7 +31293,7 @@ var HANDLER_PATTERNS = [
   "export const $METHOD = ($...ARGS) => { ... }",
   "export const $METHOD = ($...ARGS) => $EXPR"
 ];
-var RULE_PACK2 = [
+var RULE_PACK3 = [
   {
     id: "nextjs-handler",
     languages: ["javascript", "typescript"],
@@ -31191,7 +31334,7 @@ var KEYWORDS = /* @__PURE__ */ new Set([
   "yield"
 ]);
 async function extract6(root, exclude) {
-  const matches = await scan({ rules: RULE_PACK2, root, exclude });
+  const matches = await scan({ rules: RULE_PACK3, root, exclude });
   const handlers = /* @__PURE__ */ new Map();
   for (const match of matches) {
     const route = routeOf(match.file);
