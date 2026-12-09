@@ -1,5 +1,7 @@
 import type { Command } from "commander";
 import { notImplemented } from "../../errors";
+import { buildFactIndex, formatFactIndex } from "../../facts";
+import { printJson } from "../output";
 
 export interface MineOptions {
   json?: boolean;
@@ -19,6 +21,12 @@ export function registerMine(program: Command): void {
     });
 }
 
-export async function runMineCommand(_root: string, _opts: MineOptions): Promise<number> {
+export async function runMineCommand(root: string, opts: MineOptions): Promise<number> {
+  if (opts.facts) {
+    const facts = await buildFactIndex(root);
+    if (opts.json) printJson(facts);
+    else process.stdout.write(formatFactIndex(facts));
+    return 0;
+  }
   throw notImplemented("mine");
 }
