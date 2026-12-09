@@ -31451,7 +31451,7 @@ var IDENTIFIER = "^[A-Za-z_$][A-Za-z0-9_$]*$";
 var QUOTED_PATH = "^[\"'`]/";
 var GUARD_HOOKS = ["preHandler", "onRequest"];
 var GUARD_HOOK_EVENT = `^["'](${GUARD_HOOKS.join("|")})["']$`;
-var RULE_PACK2 = [
+var RULE_PACK3 = [
   {
     id: "fastify.handler",
     message: "A fastify route registration",
@@ -31571,7 +31571,7 @@ function dottedCalls(text) {
 function unique2(names) {
   return [...new Set(names)];
 }
-function handlerFact2(options) {
+function handlerFact3(options) {
   return {
     framework: "fastify",
     file: options.match.file,
@@ -31590,7 +31590,7 @@ function methodHandlers(match, fileGuards) {
   const handler = handlerValue(rest.at(-1));
   if (method === void 0 || route === void 0 || handler === void 0) return [];
   const guards = unique2([...guardsOf(objectEntries(rest[0])), ...fileGuards]);
-  return [handlerFact2({ match, method: method.toUpperCase(), route, handler, guards })];
+  return [handlerFact3({ match, method: method.toUpperCase(), route, handler, guards })];
 }
 function routeObjectHandlers(match, fileGuards) {
   const entries = objectEntries(callArguments(match.matchedText)[0] ?? "");
@@ -31599,7 +31599,7 @@ function routeObjectHandlers(match, fileGuards) {
   if (route === void 0 || handler === void 0) return [];
   const methods = routeObjectMethods(entries.find(([key]) => key === "method")?.[1]);
   const guards = unique2([...guardsOf(entries), ...fileGuards]);
-  return methods.map((method) => handlerFact2({ match, method, route, handler, guards }));
+  return methods.map((method) => handlerFact3({ match, method, route, handler, guards }));
 }
 function routeObjectMethods(value) {
   if (value === void 0) return [];
@@ -31616,7 +31616,7 @@ function hookGuards(match) {
   return guardNames(guard);
 }
 async function extract5(root, exclude) {
-  const matches = await scan({ rules: RULE_PACK2, root, exclude });
+  const matches = await scan({ rules: RULE_PACK3, root, exclude });
   const fileGuards = /* @__PURE__ */ new Map();
   for (const match of matches.filter((candidate) => candidate.ruleId === RULE.addHook)) {
     fileGuards.set(match.file, unique2([...fileGuards.get(match.file) ?? [], ...hookGuards(match)]));
@@ -31643,7 +31643,7 @@ var HANDLER_PATTERNS = [
   "export const $METHOD = ($...ARGS) => { ... }",
   "export const $METHOD = ($...ARGS) => $EXPR"
 ];
-var RULE_PACK3 = [
+var RULE_PACK4 = [
   {
     id: "nextjs-handler",
     languages: ["javascript", "typescript"],
@@ -31684,7 +31684,7 @@ var KEYWORDS = /* @__PURE__ */ new Set([
   "yield"
 ]);
 async function extract6(root, exclude) {
-  const matches = await scan({ rules: RULE_PACK3, root, exclude });
+  const matches = await scan({ rules: RULE_PACK4, root, exclude });
   const handlers = /* @__PURE__ */ new Map();
   for (const match of matches) {
     const route = routeOf(match.file);
