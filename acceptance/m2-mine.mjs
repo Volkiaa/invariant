@@ -42,7 +42,7 @@ function canonical(value) {
 function configure(dir, llm) {
   writeFileSync(
     join(dir, ".invariant/config.yml"),
-    `${JSON.stringify({ version: 1, exclude: EXCLUDE, llm, mining: { min_support: 0.8 } }, null, 2)}\n`,
+    `${JSON.stringify({ version: 1, exclude: EXCLUDE, llm, mining: { min_support: 0.5 } }, null, 2)}\n`,
   );
 }
 
