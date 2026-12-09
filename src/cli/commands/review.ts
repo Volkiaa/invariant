@@ -1,5 +1,6 @@
 import type { Command } from "commander";
-import { notImplemented } from "../../errors";
+import { InvariantError } from "../../errors";
+import { accept, acceptAll, interactive, reject } from "../../review";
 
 export interface ReviewOptions {
   accept?: string;
@@ -19,6 +20,17 @@ export function registerReview(program: Command): void {
     });
 }
 
-export async function runReviewCommand(_root: string, _opts: ReviewOptions): Promise<number> {
-  throw notImplemented("review");
+export async function runReviewCommand(root: string, opts: ReviewOptions): Promise<number> {
+  const flags = [opts.accept !== undefined, opts.reject !== undefined, opts.acceptAll === true].filter(Boolean);
+  if (flags.length > 1) throw new InvariantError("use only one of --accept, --reject and --accept-all");
+
+  if (opts.accept !== undefined) await accept(root, opts.accept);
+  else if (opts.reject !== undefined) reject(root, opts.reject);
+  else if (opts.acceptAll) await acceptAll(root);
+  else if (process.stdin.isTTY && process.stdout.isTTY) await interactive(root);
+  else
+    throw new InvariantError(
+      "review needs a terminal to ask about each candidate; use --accept <id>, --reject <id> or --accept-all",
+    );
+  return 0;
 }
