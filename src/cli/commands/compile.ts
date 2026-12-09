@@ -1,5 +1,8 @@
 import type { Command } from "commander";
-import { notImplemented } from "../../errors";
+import { stringify as stringifyYaml } from "yaml";
+import { compileInvariant } from "../../compilers";
+import { InvariantError } from "../../errors";
+import { loadProject } from "../../schema";
 
 export function registerCompile(program: Command): void {
   program
@@ -10,6 +13,13 @@ export function registerCompile(program: Command): void {
     });
 }
 
-export async function runCompileCommand(_root: string, _id: string): Promise<number> {
-  throw notImplemented("compile");
+/** Prints the target and violation rule of invariant `id` as one YAML document. */
+export async function runCompileCommand(root: string, id: string): Promise<number> {
+  const project = loadProject(root);
+  const invariant = project.invariants.find((candidate) => candidate.id === id);
+  if (!invariant) throw new InvariantError(`unknown invariant ${id}`);
+  const { target, violation } = compileInvariant(invariant);
+  // Opengrep rejects YAML aliases, so the target and violation rules must not share nodes.
+  process.stdout.write(stringifyYaml({ rules: [target, violation] }, { aliasDuplicateObjects: false }));
+  return 0;
 }
