@@ -31126,8 +31126,174 @@ function unique(values) {
 }
 
 // src/extractors/express.ts
-async function extract3(_root, _exclude) {
-  throw notImplemented("extractors.express");
+var LANGUAGES2 = ["javascript", "typescript"];
+var ROUTE_RULE_ID = "express.route";
+var CALL_RULE_ID = "express.call";
+var USE_RULE_ID = "express.use";
+var MAX_SNIPPET_LINES2 = 20;
+var DOTTED_NAME = "^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$";
+var DOTTED_NAME_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+var CALLEE_RE = /^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/;
+var METHOD_RE = /\.([A-Za-z_$][\w$]*)\s*\(/;
+var RULES = [
+  {
+    id: ROUTE_RULE_ID,
+    languages: LANGUAGES2,
+    message: "Express route registration",
+    severity: "INFO",
+    patterns: [
+      { pattern: "$ROUTE.$METHOD($PATH, ..., $HANDLER)" },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: "^(get|post|put|patch|delete|all)$" } },
+      { "metavariable-regex": { metavariable: "$PATH", regex: "^[\"'`]/" } }
+    ]
+  },
+  {
+    id: CALL_RULE_ID,
+    languages: LANGUAGES2,
+    message: "Call inside an Express route",
+    severity: "INFO",
+    patterns: [
+      { pattern: "$CALLEE(...)" },
+      { "metavariable-regex": { metavariable: "$CALLEE", regex: DOTTED_NAME } },
+      { "pattern-inside": "$ROUTE.$METHOD($PATH, ..., $HANDLER)" }
+    ]
+  },
+  {
+    id: USE_RULE_ID,
+    languages: LANGUAGES2,
+    message: "Express middleware",
+    severity: "INFO",
+    pattern: "$ROUTE.use(...)"
+  }
+];
+async function extract3(root, exclude) {
+  const matches = await scan({ rules: RULES, root, exclude });
+  const useGuards = middlewareByFile(matches.filter((match) => match.ruleId === USE_RULE_ID));
+  const calls = matches.filter((match) => match.ruleId === CALL_RULE_ID);
+  const handlers = matches.filter((match) => match.ruleId === ROUTE_RULE_ID).flatMap((route) => handlerOf(route, calls, useGuards.get(route.file) ?? []));
+  return { handlers };
+}
+function handlerOf(route, calls, fileGuards) {
+  const args = splitArguments(route.matchedText);
+  const path2 = args[0];
+  const handler = args.at(-1);
+  const method = METHOD_RE.exec(route.matchedText)?.[1]?.toUpperCase();
+  if (args.length < 2 || !path2 || !handler || !method) return [];
+  const handlerText = route.matchedText.slice(handler.start, handler.end);
+  const startLine = route.startLine + newlines(route.matchedText.slice(0, handler.start));
+  const endLine = startLine + newlines(handlerText);
+  const guards = dedupe(
+    args.slice(1, -1).map((arg) => route.matchedText.slice(arg.start, arg.end)).filter((name) => DOTTED_NAME_RE.test(name)).concat(fileGuards)
+  );
+  return [
+    {
+      framework: "express",
+      file: route.file,
+      line: route.startLine,
+      method,
+      route: unquote(route.matchedText.slice(path2.start, path2.end)),
+      guards,
+      calls: calleesIn(handlerText, route.file, [startLine, endLine], calls),
+      snippet: cutSnippet(handlerText)
+    }
+  ];
+}
+function middlewareByFile(matches) {
+  const byFile = /* @__PURE__ */ new Map();
+  for (const match of matches) {
+    for (const arg of splitArguments(match.matchedText)) {
+      const name = match.matchedText.slice(arg.start, arg.end);
+      if (DOTTED_NAME_RE.test(name)) byFile.set(match.file, [...byFile.get(match.file) ?? [], name]);
+    }
+  }
+  return byFile;
+}
+function calleesIn(handler, file2, [startLine, endLine], calls) {
+  const inHandler = calls.filter(
+    (call) => call.file === file2 && call.startLine >= startLine && call.endLine <= endLine && handler.includes(call.matchedText)
+  );
+  inHandler.sort(
+    (a, b) => a.startLine - b.startLine || handler.indexOf(a.matchedText) - handler.indexOf(b.matchedText)
+  );
+  const callees2 = [];
+  for (const call of inHandler) {
+    const callee = CALLEE_RE.exec(call.matchedText)?.[1];
+    if (callee) callees2.push(callee);
+  }
+  return dedupe(callees2);
+}
+function splitArguments(text) {
+  const open2 = text.indexOf("(");
+  if (open2 < 0) return [];
+  const args = [];
+  let depth = 0;
+  let quote;
+  let lineComment = false;
+  let blockComment = false;
+  let start = open2 + 1;
+  for (let i = open2 + 1; i < text.length; i++) {
+    const char = text[i];
+    const next = text[i + 1];
+    if (lineComment) {
+      if (char === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (char === "*" && next === "/") {
+        blockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (char === "\\") {
+        i++;
+      } else if (char === quote) {
+        quote = void 0;
+      }
+      continue;
+    }
+    if (char === "/" && next === "/") {
+      lineComment = true;
+      i++;
+    } else if (char === "/" && next === "*") {
+      blockComment = true;
+      i++;
+    } else if (char === "'" || char === '"' || char === "`") {
+      quote = char;
+    } else if (char === "(" || char === "[" || char === "{") {
+      depth++;
+    } else if (char === ")" && depth === 0) {
+      pushArgument(args, text, start, i);
+      return args;
+    } else if (char === ")" || char === "]" || char === "}") {
+      depth--;
+    } else if (char === "," && depth === 0) {
+      pushArgument(args, text, start, i);
+      start = i + 1;
+    }
+  }
+  pushArgument(args, text, start, text.length);
+  return args;
+}
+function pushArgument(args, text, from, to) {
+  while (from < to && /\s/.test(text[from])) from++;
+  while (to > from && /\s/.test(text[to - 1])) to--;
+  if (to > from) args.push({ start: from, end: to });
+}
+function unquote(path2) {
+  const first = path2[0];
+  return (first === '"' || first === "'" || first === "`") && path2.at(-1) === first ? path2.slice(1, -1) : path2;
+}
+function cutSnippet(text) {
+  const lines = text.split("\n");
+  return lines.length <= MAX_SNIPPET_LINES2 ? text : lines.slice(0, MAX_SNIPPET_LINES2).join("\n");
+}
+function newlines(text) {
+  return text.split("\n").length - 1;
+}
+function dedupe(values) {
+  return [...new Set(values)];
 }
 
 // src/extractors/fastapi.ts
@@ -31146,7 +31312,7 @@ async function extract6(_root, _exclude) {
 }
 
 // src/facts/index.ts
-var MAX_SNIPPET_LINES2 = 20;
+var MAX_SNIPPET_LINES3 = 20;
 var EXTRACTORS = {
   express: extract3,
   fastify: extract5,
@@ -31167,11 +31333,11 @@ function mergeFactIndexes(frameworks, partials) {
   const handlers = sortByFileThenLine(
     partials.flatMap((partial2) => partial2.handlers ?? []).map((handler) => ({
       ...handler,
-      snippet: cutSnippet(handler.snippet)
+      snippet: cutSnippet2(handler.snippet)
     }))
   );
   const sinks = sortByFileThenLine(
-    partials.flatMap((partial2) => partial2.sinks ?? []).map((sink) => ({ ...sink, snippet: cutSnippet(sink.snippet) }))
+    partials.flatMap((partial2) => partial2.sinks ?? []).map((sink) => ({ ...sink, snippet: cutSnippet2(sink.snippet) }))
   );
   const models = sortByFileThenLine(partials.flatMap((partial2) => partial2.models ?? []));
   const calls = mergeCalls(partials.flatMap((partial2) => partial2.calls ?? []));
@@ -31198,9 +31364,9 @@ function sinkLine(sink) {
   const fields = sink.fields.length === 0 ? "" : ` fields: ${sink.fields.join(", ")}`;
   return `  ${sink.file}:${sink.line} ${sink.catalog} ${sink.callee}${fields}`;
 }
-function cutSnippet(snippet) {
+function cutSnippet2(snippet) {
   const lines = snippet.split("\n");
-  return lines.length <= MAX_SNIPPET_LINES2 ? snippet : lines.slice(0, MAX_SNIPPET_LINES2).join("\n");
+  return lines.length <= MAX_SNIPPET_LINES3 ? snippet : lines.slice(0, MAX_SNIPPET_LINES3).join("\n");
 }
 function sortByFileThenLine(facts) {
   const unique2 = /* @__PURE__ */ new Map();
