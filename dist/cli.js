@@ -1510,7 +1510,7 @@ var require_stringify = __commonJS({
         props.push(doc.directives.tagString(tag));
       return props.join(" ");
     }
-    function stringify(item, ctx, onComment, onChompKeep) {
+    function stringify2(item, ctx, onComment, onChompKeep) {
       if (identity.isPair(item))
         return item.toString(ctx, onComment, onChompKeep);
       if (identity.isAlias(item)) {
@@ -1539,7 +1539,7 @@ var require_stringify = __commonJS({
 ${ctx.indent}${str}`;
     }
     exports.createStringifyContext = createStringifyContext;
-    exports.stringify = stringify;
+    exports.stringify = stringify2;
   }
 });
 
@@ -1549,7 +1549,7 @@ var require_stringifyPair = __commonJS({
     "use strict";
     var identity = require_identity();
     var Scalar = require_Scalar();
-    var stringify = require_stringify();
+    var stringify2 = require_stringify();
     var stringifyComment = require_stringifyComment();
     function stringifyPair({ key, value }, ctx, onComment, onChompKeep) {
       const { allNullValues, doc, indent, indentStep, options: { commentString, indentSeq, simpleKeys } } = ctx;
@@ -1571,7 +1571,7 @@ var require_stringifyPair = __commonJS({
       });
       let keyCommentDone = false;
       let chompKeep = false;
-      let str = stringify.stringify(key, ctx, () => keyCommentDone = true, () => chompKeep = true);
+      let str = stringify2.stringify(key, ctx, () => keyCommentDone = true, () => chompKeep = true);
       if (!explicitKey && !ctx.inFlow && str.length > 1024) {
         if (simpleKeys)
           throw new Error("With simple keys, single line scalar must not span more than 1024 characters");
@@ -1623,7 +1623,7 @@ ${indent}:`;
         ctx.indent = ctx.indent.substring(2);
       }
       let valueCommentDone = false;
-      const valueStr = stringify.stringify(value, ctx, () => valueCommentDone = true, () => chompKeep = true);
+      const valueStr = stringify2.stringify(value, ctx, () => valueCommentDone = true, () => chompKeep = true);
       let ws = " ";
       if (keyComment || vsb || vcb) {
         ws = vsb ? "\n" : "";
@@ -1764,7 +1764,7 @@ var require_addPairToJSMap = __commonJS({
     "use strict";
     var log = require_log();
     var merge2 = require_merge();
-    var stringify = require_stringify();
+    var stringify2 = require_stringify();
     var identity = require_identity();
     var toJS = require_toJS();
     function addPairToJSMap(ctx, map2, { key, value }) {
@@ -1800,7 +1800,7 @@ var require_addPairToJSMap = __commonJS({
       if (typeof jsKey !== "object")
         return String(jsKey);
       if (identity.isNode(key) && ctx?.doc) {
-        const strCtx = stringify.createStringifyContext(ctx.doc, {});
+        const strCtx = stringify2.createStringifyContext(ctx.doc, {});
         strCtx.anchors = /* @__PURE__ */ new Set();
         for (const node2 of ctx.anchors.keys())
           strCtx.anchors.add(node2.anchor);
@@ -1867,12 +1867,12 @@ var require_stringifyCollection = __commonJS({
   "node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/stringify/stringifyCollection.js"(exports) {
     "use strict";
     var identity = require_identity();
-    var stringify = require_stringify();
+    var stringify2 = require_stringify();
     var stringifyComment = require_stringifyComment();
     function stringifyCollection(collection, ctx, options) {
       const flow = ctx.inFlow ?? collection.flow;
-      const stringify2 = flow ? stringifyFlowCollection : stringifyBlockCollection;
-      return stringify2(collection, ctx, options);
+      const stringify3 = flow ? stringifyFlowCollection : stringifyBlockCollection;
+      return stringify3(collection, ctx, options);
     }
     function stringifyBlockCollection({ comment, items }, ctx, { blockItemPrefix, flowChars, itemIndent, onChompKeep, onComment }) {
       const { indent, options: { commentString } } = ctx;
@@ -1897,7 +1897,7 @@ var require_stringifyCollection = __commonJS({
           }
         }
         chompKeep = false;
-        let str2 = stringify.stringify(item, itemCtx, () => comment2 = null, () => chompKeep = true);
+        let str2 = stringify2.stringify(item, itemCtx, () => comment2 = null, () => chompKeep = true);
         if (comment2)
           str2 += stringifyComment.lineComment(str2, itemIndent, commentString(comment2));
         if (chompKeep && comment2)
@@ -1964,7 +1964,7 @@ ${indent}${line}` : "\n";
         }
         if (comment)
           reqNewline = true;
-        let str = stringify.stringify(item, itemCtx, () => comment = null);
+        let str = stringify2.stringify(item, itemCtx, () => comment = null);
         reqNewline || (reqNewline = lines.length > linesAtValue || str.includes("\n"));
         if (i < items.length - 1) {
           str += ",";
@@ -3325,7 +3325,7 @@ var require_stringifyDocument = __commonJS({
   "node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/stringify/stringifyDocument.js"(exports) {
     "use strict";
     var identity = require_identity();
-    var stringify = require_stringify();
+    var stringify2 = require_stringify();
     var stringifyComment = require_stringifyComment();
     function stringifyDocument(doc, options) {
       const lines = [];
@@ -3340,7 +3340,7 @@ var require_stringifyDocument = __commonJS({
       }
       if (hasDirectives)
         lines.push("---");
-      const ctx = stringify.createStringifyContext(doc, options);
+      const ctx = stringify2.createStringifyContext(doc, options);
       const { commentString } = ctx.options;
       if (doc.commentBefore) {
         if (lines.length !== 1)
@@ -3362,7 +3362,7 @@ var require_stringifyDocument = __commonJS({
           contentComment = doc.contents.comment;
         }
         const onChompKeep = contentComment ? void 0 : () => chompKeep = true;
-        let body = stringify.stringify(doc.contents, ctx, () => contentComment = null, onChompKeep);
+        let body = stringify2.stringify(doc.contents, ctx, () => contentComment = null, onChompKeep);
         if (contentComment)
           body += stringifyComment.lineComment(body, "", commentString(contentComment));
         if ((body[0] === "|" || body[0] === ">") && lines[lines.length - 1] === "---") {
@@ -3370,7 +3370,7 @@ var require_stringifyDocument = __commonJS({
         } else
           lines.push(body);
       } else {
-        lines.push(stringify.stringify(doc.contents, ctx));
+        lines.push(stringify2.stringify(doc.contents, ctx));
       }
       if (doc.directives?.docEnd) {
         if (doc.comment) {
@@ -4003,10 +4003,10 @@ var require_resolve_block_map = __commonJS({
       let offset = bm.offset;
       let commentEnd = null;
       for (const collItem of bm.items) {
-        const { start, key, sep: sep2, value } = collItem;
+        const { start, key, sep: sep3, value } = collItem;
         const keyProps = resolveProps.resolveProps(start, {
           indicator: "explicit-key-ind",
-          next: key ?? sep2?.[0],
+          next: key ?? sep3?.[0],
           offset,
           onError,
           parentIndent: bm.indent,
@@ -4020,7 +4020,7 @@ var require_resolve_block_map = __commonJS({
             else if ("indent" in key && key.indent !== bm.indent)
               onError(offset, "BAD_INDENT", startColMsg);
           }
-          if (!keyProps.anchor && !keyProps.tag && !sep2) {
+          if (!keyProps.anchor && !keyProps.tag && !sep3) {
             commentEnd = keyProps.end;
             if (keyProps.comment) {
               if (map2.comment)
@@ -4044,7 +4044,7 @@ var require_resolve_block_map = __commonJS({
         ctx.atKey = false;
         if (utilMapIncludes.mapIncludes(ctx, map2.items, keyNode))
           onError(keyStart, "DUPLICATE_KEY", "Map keys must be unique");
-        const valueProps = resolveProps.resolveProps(sep2 ?? [], {
+        const valueProps = resolveProps.resolveProps(sep3 ?? [], {
           indicator: "map-value-ind",
           next: value,
           offset: keyNode.range[2],
@@ -4060,7 +4060,7 @@ var require_resolve_block_map = __commonJS({
             if (ctx.options.strict && keyProps.start < valueProps.found.offset - 1024)
               onError(keyNode.range, "KEY_OVER_1024_CHARS", "The : indicator must be at most 1024 chars after the start of an implicit block mapping key");
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep2, null, valueProps, onError);
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep3, null, valueProps, onError);
           if (ctx.schema.compat)
             utilFlowIndentCheck.flowIndentCheck(bm.indent, value, onError);
           offset = valueNode.range[2];
@@ -4151,7 +4151,7 @@ var require_resolve_end = __commonJS({
       let comment = "";
       if (end) {
         let hasSpace = false;
-        let sep2 = "";
+        let sep3 = "";
         for (const token of end) {
           const { source, type } = token;
           switch (type) {
@@ -4165,13 +4165,13 @@ var require_resolve_end = __commonJS({
               if (!comment)
                 comment = cb;
               else
-                comment += sep2 + cb;
-              sep2 = "";
+                comment += sep3 + cb;
+              sep3 = "";
               break;
             }
             case "newline":
               if (comment)
-                sep2 += source;
+                sep3 += source;
               hasSpace = true;
               break;
             default:
@@ -4214,18 +4214,18 @@ var require_resolve_flow_collection = __commonJS({
       let offset = fc.offset + fc.start.source.length;
       for (let i = 0; i < fc.items.length; ++i) {
         const collItem = fc.items[i];
-        const { start, key, sep: sep2, value } = collItem;
+        const { start, key, sep: sep3, value } = collItem;
         const props = resolveProps.resolveProps(start, {
           flow: fcName,
           indicator: "explicit-key-ind",
-          next: key ?? sep2?.[0],
+          next: key ?? sep3?.[0],
           offset,
           onError,
           parentIndent: fc.indent,
           startOnNewline: false
         });
         if (!props.found) {
-          if (!props.anchor && !props.tag && !sep2 && !value) {
+          if (!props.anchor && !props.tag && !sep3 && !value) {
             if (i === 0 && props.comma)
               onError(props.comma, "UNEXPECTED_TOKEN", `Unexpected , in ${fcName}`);
             else if (i < fc.items.length - 1)
@@ -4279,8 +4279,8 @@ var require_resolve_flow_collection = __commonJS({
             }
           }
         }
-        if (!isMap && !sep2 && !props.found) {
-          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep2, null, props, onError);
+        if (!isMap && !sep3 && !props.found) {
+          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep3, null, props, onError);
           coll.items.push(valueNode);
           offset = valueNode.range[2];
           if (isBlock(value))
@@ -4292,7 +4292,7 @@ var require_resolve_flow_collection = __commonJS({
           if (isBlock(key))
             onError(keyNode.range, "BLOCK_IN_FLOW", blockMsg);
           ctx.atKey = false;
-          const valueProps = resolveProps.resolveProps(sep2 ?? [], {
+          const valueProps = resolveProps.resolveProps(sep3 ?? [], {
             flow: fcName,
             indicator: "map-value-ind",
             next: value,
@@ -4303,8 +4303,8 @@ var require_resolve_flow_collection = __commonJS({
           });
           if (valueProps.found) {
             if (!isMap && !props.found && ctx.options.strict) {
-              if (sep2)
-                for (const st of sep2) {
+              if (sep3)
+                for (const st of sep3) {
                   if (st === valueProps.found)
                     break;
                   if (st.type === "newline") {
@@ -4321,7 +4321,7 @@ var require_resolve_flow_collection = __commonJS({
             else
               onError(valueProps.start, "MISSING_CHAR", `Missing , or : between ${fcName} items`);
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep2, null, valueProps, onError) : null;
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep3, null, valueProps, onError) : null;
           if (valueNode) {
             if (isBlock(value))
               onError(valueNode.range, "BLOCK_IN_FLOW", blockMsg);
@@ -4501,7 +4501,7 @@ var require_resolve_block_scalar = __commonJS({
           chompStart = i + 1;
       }
       let value = "";
-      let sep2 = "";
+      let sep3 = "";
       let prevMoreIndented = false;
       for (let i = 0; i < contentStart; ++i)
         value += lines[i][0].slice(trimIndent) + "\n";
@@ -4518,24 +4518,24 @@ var require_resolve_block_scalar = __commonJS({
           indent = "";
         }
         if (type === Scalar.Scalar.BLOCK_LITERAL) {
-          value += sep2 + indent.slice(trimIndent) + content;
-          sep2 = "\n";
+          value += sep3 + indent.slice(trimIndent) + content;
+          sep3 = "\n";
         } else if (indent.length > trimIndent || content[0] === "	") {
-          if (sep2 === " ")
-            sep2 = "\n";
-          else if (!prevMoreIndented && sep2 === "\n")
-            sep2 = "\n\n";
-          value += sep2 + indent.slice(trimIndent) + content;
-          sep2 = "\n";
+          if (sep3 === " ")
+            sep3 = "\n";
+          else if (!prevMoreIndented && sep3 === "\n")
+            sep3 = "\n\n";
+          value += sep3 + indent.slice(trimIndent) + content;
+          sep3 = "\n";
           prevMoreIndented = true;
         } else if (content === "") {
-          if (sep2 === "\n")
+          if (sep3 === "\n")
             value += "\n";
           else
-            sep2 = "\n";
+            sep3 = "\n";
         } else {
-          value += sep2 + content;
-          sep2 = " ";
+          value += sep3 + content;
+          sep3 = " ";
           prevMoreIndented = false;
         }
       }
@@ -4718,25 +4718,25 @@ var require_resolve_flow_scalar = __commonJS({
         trimBoth = /^[ \t]+|[ \t]+$/g;
       }
       let res = match[1].replace(trimEnd, "");
-      let sep2 = " ";
+      let sep3 = " ";
       let pos = line.lastIndex;
       while (match = line.exec(source)) {
         const lm = match[1].replace(trimBoth, "");
         if (lm === "") {
-          if (sep2 === "\n")
-            res += sep2;
+          if (sep3 === "\n")
+            res += sep3;
           else
-            sep2 = "\n";
+            sep3 = "\n";
         } else {
-          res += sep2 + lm;
-          sep2 = " ";
+          res += sep3 + lm;
+          sep3 = " ";
         }
         pos = line.lastIndex;
       }
       const last = /[ \t]*(.*)/sy;
       last.lastIndex = pos;
       match = last.exec(source);
-      return res + sep2 + (match?.[1] ?? "");
+      return res + sep3 + (match?.[1] ?? "");
     }
     function doubleQuotedValue(source, onError) {
       let res = "";
@@ -5506,7 +5506,7 @@ var require_cst_scalar = __commonJS({
 var require_cst_stringify = __commonJS({
   "node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/parse/cst-stringify.js"(exports) {
     "use strict";
-    var stringify = (cst) => "type" in cst ? stringifyToken(cst) : stringifyItem(cst);
+    var stringify2 = (cst) => "type" in cst ? stringifyToken(cst) : stringifyItem(cst);
     function stringifyToken(token) {
       switch (token.type) {
         case "block-scalar": {
@@ -5546,20 +5546,20 @@ var require_cst_stringify = __commonJS({
         }
       }
     }
-    function stringifyItem({ start, key, sep: sep2, value }) {
+    function stringifyItem({ start, key, sep: sep3, value }) {
       let res = "";
       for (const st of start)
         res += st.source;
       if (key)
         res += stringifyToken(key);
-      if (sep2)
-        for (const st of sep2)
+      if (sep3)
+        for (const st of sep3)
           res += st.source;
       if (value)
         res += stringifyToken(value);
       return res;
     }
-    exports.stringify = stringify;
+    exports.stringify = stringify2;
   }
 });
 
@@ -6720,18 +6720,18 @@ var require_parser = __commonJS({
         if (this.type === "map-value-ind") {
           const prev = getPrevProps(this.peek(2));
           const start = getFirstKeyStartProps(prev);
-          let sep2;
+          let sep3;
           if (scalar.end) {
-            sep2 = scalar.end;
-            sep2.push(this.sourceToken);
+            sep3 = scalar.end;
+            sep3.push(this.sourceToken);
             delete scalar.end;
           } else
-            sep2 = [this.sourceToken];
+            sep3 = [this.sourceToken];
           const map2 = {
             type: "block-map",
             offset: scalar.offset,
             indent: scalar.indent,
-            items: [{ start, key: scalar, sep: sep2 }]
+            items: [{ start, key: scalar, sep: sep3 }]
           };
           this.onKeyLine = true;
           this.stack[this.stack.length - 1] = map2;
@@ -6884,15 +6884,15 @@ var require_parser = __commonJS({
                 } else if (isFlowToken(it.key) && !includesToken(it.sep, "newline")) {
                   const start2 = getFirstKeyStartProps(it.start);
                   const key = it.key;
-                  const sep2 = it.sep;
-                  sep2.push(this.sourceToken);
+                  const sep3 = it.sep;
+                  sep3.push(this.sourceToken);
                   delete it.key;
                   delete it.sep;
                   this.stack.push({
                     type: "block-map",
                     offset: this.offset,
                     indent: this.indent,
-                    items: [{ start: start2, key, sep: sep2 }]
+                    items: [{ start: start2, key, sep: sep3 }]
                   });
                 } else if (start.length > 0) {
                   it.sep = it.sep.concat(start, this.sourceToken);
@@ -7086,13 +7086,13 @@ var require_parser = __commonJS({
             const prev = getPrevProps(parent);
             const start = getFirstKeyStartProps(prev);
             fixFlowSeqItems(fc);
-            const sep2 = fc.end.splice(1, fc.end.length);
-            sep2.push(this.sourceToken);
+            const sep3 = fc.end.splice(1, fc.end.length);
+            sep3.push(this.sourceToken);
             const map2 = {
               type: "block-map",
               offset: fc.offset,
               indent: fc.indent,
-              items: [{ start, key: fc, sep: sep2 }]
+              items: [{ start, key: fc, sep: sep3 }]
             };
             this.onKeyLine = true;
             this.stack[this.stack.length - 1] = map2;
@@ -7289,7 +7289,7 @@ var require_public_api = __commonJS({
       }
       return doc.toJS(Object.assign({ reviver: _reviver }, options));
     }
-    function stringify(value, replacer, options) {
+    function stringify2(value, replacer, options) {
       let _replacer = null;
       if (typeof replacer === "function" || Array.isArray(replacer)) {
         _replacer = replacer;
@@ -7314,7 +7314,7 @@ var require_public_api = __commonJS({
     exports.parse = parse3;
     exports.parseAllDocuments = parseAllDocuments;
     exports.parseDocument = parseDocument;
-    exports.stringify = stringify;
+    exports.stringify = stringify2;
   }
 });
 
@@ -30851,9 +30851,278 @@ function mentions(text, packageName) {
   return new RegExp(`(^|[^\\w.-])${packageName}(?![\\w.-])`).test(text);
 }
 
+// src/engine/index.ts
+var import_yaml2 = __toESM(require_dist(), 1);
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname as dirname2, join as join4, sep as sep2 } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+var OPENGREP_VERSION = "2.1.0";
+var ASSETS = {
+  "linux-x64": {
+    name: "opengrep_linux_x86",
+    sha256: "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+  },
+  "linux-arm64": {
+    name: "opengrep_linux_aarch64",
+    sha256: "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
+  },
+  "darwin-arm64": {
+    name: "opengrep_osx_arm64",
+    sha256: "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
+  },
+  "darwin-x64": {
+    name: "opengrep_osx_x86",
+    sha256: "4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da"
+  }
+};
+function opengrepAsset(platform, arch) {
+  const asset = ASSETS[`${platform}-${arch}`];
+  if (!asset) throw new InvariantError(`Opengrep ${OPENGREP_VERSION} has no binary for ${platform} ${arch}`);
+  return asset;
+}
+function opengrepCachePath(env) {
+  const cacheHome = env.XDG_CACHE_HOME || join4(env.HOME ?? homedir(), ".cache");
+  return join4(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
+}
+var ensured;
+function ensureOpengrep() {
+  ensured ??= install().catch((error62) => {
+    ensured = void 0;
+    throw error62;
+  });
+  return ensured;
+}
+async function scan(options) {
+  if (options.files?.length === 0) return [];
+  const binary = await ensureOpengrep();
+  const configDir = await mkdtemp(join4(tmpdir(), "invariant-rules-"));
+  try {
+    const configPath = join4(configDir, "rules.yml");
+    await writeFile(configPath, (0, import_yaml2.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
+    const args = [
+      "scan",
+      // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
+      "--config",
+      configPath,
+      "--json",
+      "--no-rewrite-rule-ids",
+      "--force-exclude",
+      // The scanned repository must not be able to hide a violation from its own check.
+      "--disable-nosem",
+      "--x-ignore-semgrepignore-files",
+      ...(options.exclude ?? []).flatMap((glob) => ["--exclude", glob]),
+      "--",
+      ...options.files ?? ["."]
+    ];
+    const report = parseReport(await runOpengrep(binary, args, options.root));
+    return await toMatches(report, options.root);
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
+  }
+}
+async function install() {
+  const asset = opengrepAsset(process.platform, process.arch);
+  const path2 = opengrepCachePath(process.env);
+  const cached2 = await sha256Of(path2);
+  if (cached2 === void 0) {
+    await download(asset, path2);
+    return path2;
+  }
+  if (cached2 !== asset.sha256) {
+    throw new InvariantError(`opengrep checksum mismatch for ${path2}: expected ${asset.sha256}, got ${cached2}`);
+  }
+  return path2;
+}
+async function download(asset, path2) {
+  const url2 = `https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${asset.name}`;
+  await mkdir(dirname2(path2), { recursive: true });
+  const temporary = `${path2}.${randomUUID()}.tmp`;
+  try {
+    const response = await fetch(url2);
+    if (!response.ok || !response.body) {
+      throw new InvariantError(`could not download ${url2}: HTTP ${response.status} ${response.statusText}`);
+    }
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
+    const actual = await sha256Of(temporary);
+    if (actual !== asset.sha256) {
+      throw new InvariantError(`opengrep checksum mismatch for ${url2}: expected ${asset.sha256}, got ${actual}`);
+    }
+    await chmod(temporary, 493);
+    await rename(temporary, path2);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+async function sha256Of(path2) {
+  const hash2 = createHash("sha256");
+  try {
+    await pipeline(createReadStream(path2), hash2);
+  } catch (error62) {
+    if (error62.code === "ENOENT") return void 0;
+    throw error62;
+  }
+  return hash2.digest("hex");
+}
+var execFileAsync = promisify(execFile);
+async function runOpengrep(binary, args, root) {
+  try {
+    const { stdout, stderr } = await execFileAsync(binary, args, {
+      cwd: root,
+      maxBuffer: 64 * 1024 * 1024,
+      env: envWithoutEngineConfig()
+    });
+    return { code: 0, stdout, stderr };
+  } catch (error62) {
+    const failure2 = error62;
+    if (typeof failure2.code !== "number") throw new InvariantError(`could not run Opengrep: ${failure2.message}`);
+    return { code: failure2.code, stdout: failure2.stdout ?? "", stderr: failure2.stderr ?? "" };
+  }
+}
+function envWithoutEngineConfig() {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SEMGREP|OPENGREP)_/.test(name)));
+}
+function parseReport(run) {
+  let report;
+  try {
+    report = JSON.parse(run.stdout);
+  } catch {
+    throw new InvariantError(`Opengrep returned unparseable JSON (exit ${run.code}): ${run.stderr || run.stdout}`);
+  }
+  const failures = report.errors.filter((error62) => error62.level === "error").map((error62) => error62.message);
+  if (run.code !== 0 || failures.length > 0) {
+    throw new InvariantError(`Opengrep failed with exit code ${run.code}: ${failures.join("\n") || run.stderr}`);
+  }
+  return report;
+}
+async function toMatches(report, root) {
+  const buffers = /* @__PURE__ */ new Map();
+  const matches = [];
+  for (const result of report.results) {
+    let buffer = buffers.get(result.path);
+    if (buffer === void 0) {
+      buffer = await readFile(join4(root, result.path));
+      buffers.set(result.path, buffer);
+    }
+    matches.push({
+      ruleId: result.check_id,
+      file: result.path.split(sep2).join("/"),
+      startLine: result.start.line,
+      endLine: result.end.line,
+      matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8")
+    });
+  }
+  return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 // src/extractors/django.ts
-async function extract2(_root, _exclude) {
-  throw notImplemented("extractors.django");
+var HANDLER_RULE_ID = "django-handler";
+var MODEL_RULE_ID = "django-model";
+var MAX_SNIPPET_LINES = 20;
+var RULE_PACK = [
+  {
+    id: HANDLER_RULE_ID,
+    languages: ["python"],
+    severity: "INFO",
+    message: "django handler",
+    patterns: [
+      { pattern: "def $HANDLER($FIRST, $...ARGS):\n  ..." },
+      { "metavariable-regex": { metavariable: "$FIRST", regex: "^request$" } }
+    ]
+  },
+  {
+    id: MODEL_RULE_ID,
+    languages: ["python"],
+    severity: "INFO",
+    message: "django model",
+    patterns: [{ pattern: "class $NAME(models.Model):\n  ..." }]
+  }
+];
+var DEF_LINE = /^\s*def\s/;
+var DECORATOR = /^\s*@([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/;
+var CALL = /\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(/g;
+var CALL_KEYWORDS = /* @__PURE__ */ new Set(["if", "for", "while", "with", "return", "lambda", "def", "class", "yield", "assert"]);
+var FIELD = /^\s+([A-Za-z_]\w*)\s*=\s*models\.[A-Za-z_]\w*\(/;
+var MODEL_NAME = /^class\s+([A-Za-z_]\w*)/;
+var FIXED_METHODS = { require_GET: "GET", require_POST: "POST" };
+async function extract2(root, exclude) {
+  const matches = await scan({ rules: RULE_PACK, root, exclude });
+  return {
+    handlers: matches.filter((match) => match.ruleId === HANDLER_RULE_ID).map(handlerFact),
+    models: matches.filter((match) => match.ruleId === MODEL_RULE_ID).map(modelFact)
+  };
+}
+function handlerFact(match) {
+  const lines = match.matchedText.split("\n");
+  const defIndex = lines.findIndex((line) => DEF_LINE.test(line));
+  const decorators = decoratorsOf(lines.slice(0, defIndex));
+  const calls = callees(lines.slice(defIndex + 1).join("\n"));
+  return {
+    framework: "django",
+    file: match.file,
+    line: match.startLine,
+    method: methodOf(decorators),
+    route: null,
+    guards: unique([...decorators.map((decorator) => decorator.name), ...calls]),
+    calls,
+    snippet: lines.slice(0, MAX_SNIPPET_LINES).join("\n")
+  };
+}
+function modelFact(match) {
+  const [className = ""] = match.matchedText.match(MODEL_NAME)?.slice(1) ?? [];
+  const body = match.matchedText.split("\n").slice(1).filter((line) => line.trim() !== "");
+  const indent = Math.min(...body.map(indentOf));
+  const fields = body.filter((line) => indentOf(line) === indent).flatMap((line) => FIELD.exec(line)?.[1] ?? []);
+  return { file: match.file, line: match.startLine, name: className, fields: unique(fields) };
+}
+function indentOf(line) {
+  const [leading = ""] = line.match(/^\s*/) ?? [];
+  return leading.length;
+}
+function decoratorsOf(lines) {
+  const decorators = [];
+  for (const line of lines) {
+    const name = DECORATOR.exec(line)?.[1];
+    if (name !== void 0) {
+      decorators.push({ name, text: line });
+    } else if (decorators.length > 0) {
+      const last = decorators.at(-1);
+      if (last !== void 0) last.text += `
+${line}`;
+    }
+  }
+  return decorators;
+}
+function methodOf(decorators) {
+  const methods = decorators.flatMap((decorator) => {
+    const fixed = FIXED_METHODS[decorator.name];
+    if (fixed !== void 0) return [fixed];
+    if (decorator.name !== "require_http_methods") return [];
+    return quotedMethods(decorator.text);
+  });
+  return unique(methods).join(", ") || "ANY";
+}
+function quotedMethods(text) {
+  return [...text.matchAll(/["']([A-Za-z]+)["']/g)].flatMap((match) => match[1]?.toUpperCase() ?? []);
+}
+function callees(text) {
+  const found = [];
+  for (const match of text.matchAll(CALL)) {
+    const callee = match[1];
+    if (callee !== void 0 && !CALL_KEYWORDS.has(callee)) found.push(callee);
+  }
+  return unique(found);
+}
+function unique(values) {
+  return [...new Set(values)];
 }
 
 // src/extractors/express.ts
@@ -30877,7 +31146,7 @@ async function extract6(_root, _exclude) {
 }
 
 // src/facts/index.ts
-var MAX_SNIPPET_LINES = 20;
+var MAX_SNIPPET_LINES2 = 20;
 var EXTRACTORS = {
   express: extract3,
   fastify: extract5,
@@ -30931,15 +31200,15 @@ function sinkLine(sink) {
 }
 function cutSnippet(snippet) {
   const lines = snippet.split("\n");
-  return lines.length <= MAX_SNIPPET_LINES ? snippet : lines.slice(0, MAX_SNIPPET_LINES).join("\n");
+  return lines.length <= MAX_SNIPPET_LINES2 ? snippet : lines.slice(0, MAX_SNIPPET_LINES2).join("\n");
 }
 function sortByFileThenLine(facts) {
-  const unique = /* @__PURE__ */ new Map();
+  const unique2 = /* @__PURE__ */ new Map();
   for (const fact of facts) {
     const key = JSON.stringify(fact);
-    if (!unique.has(key)) unique.set(key, fact);
+    if (!unique2.has(key)) unique2.set(key, fact);
   }
-  return [...unique.values()].sort((a, b) => compareText(a.file, b.file) || a.line - b.line);
+  return [...unique2.values()].sort((a, b) => compareText(a.file, b.file) || a.line - b.line);
 }
 function mergeCalls(calls) {
   const byCallee = /* @__PURE__ */ new Map();
