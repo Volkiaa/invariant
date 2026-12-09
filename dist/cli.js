@@ -31283,8 +31283,174 @@ function unique(values) {
 }
 
 // src/extractors/express.ts
-async function extract3(_root, _exclude) {
-  throw notImplemented("extractors.express");
+var LANGUAGES2 = ["javascript", "typescript"];
+var ROUTE_RULE_ID = "express.route";
+var CALL_RULE_ID = "express.call";
+var USE_RULE_ID = "express.use";
+var MAX_SNIPPET_LINES2 = 20;
+var DOTTED_NAME = "^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$";
+var DOTTED_NAME_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+var CALLEE_RE = /^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/;
+var METHOD_RE = /\.([A-Za-z_$][\w$]*)\s*\(/;
+var RULES = [
+  {
+    id: ROUTE_RULE_ID,
+    languages: LANGUAGES2,
+    message: "Express route registration",
+    severity: "INFO",
+    patterns: [
+      { pattern: "$ROUTE.$METHOD($PATH, ..., $HANDLER)" },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: "^(get|post|put|patch|delete|all)$" } },
+      { "metavariable-regex": { metavariable: "$PATH", regex: "^[\"'`]/" } }
+    ]
+  },
+  {
+    id: CALL_RULE_ID,
+    languages: LANGUAGES2,
+    message: "Call inside an Express route",
+    severity: "INFO",
+    patterns: [
+      { pattern: "$CALLEE(...)" },
+      { "metavariable-regex": { metavariable: "$CALLEE", regex: DOTTED_NAME } },
+      { "pattern-inside": "$ROUTE.$METHOD($PATH, ..., $HANDLER)" }
+    ]
+  },
+  {
+    id: USE_RULE_ID,
+    languages: LANGUAGES2,
+    message: "Express middleware",
+    severity: "INFO",
+    pattern: "$ROUTE.use(...)"
+  }
+];
+async function extract3(root, exclude) {
+  const matches = await scan({ rules: RULES, root, exclude });
+  const useGuards = middlewareByFile(matches.filter((match) => match.ruleId === USE_RULE_ID));
+  const calls = matches.filter((match) => match.ruleId === CALL_RULE_ID);
+  const handlers = matches.filter((match) => match.ruleId === ROUTE_RULE_ID).flatMap((route) => handlerOf(route, calls, useGuards.get(route.file) ?? []));
+  return { handlers };
+}
+function handlerOf(route, calls, fileGuards) {
+  const args = splitArguments(route.matchedText);
+  const path2 = args[0];
+  const handler = args.at(-1);
+  const method = METHOD_RE.exec(route.matchedText)?.[1]?.toUpperCase();
+  if (args.length < 2 || !path2 || !handler || !method) return [];
+  const handlerText = route.matchedText.slice(handler.start, handler.end);
+  const startLine = route.startLine + newlines(route.matchedText.slice(0, handler.start));
+  const endLine = startLine + newlines(handlerText);
+  const guards = dedupe(
+    args.slice(1, -1).map((arg) => route.matchedText.slice(arg.start, arg.end)).filter((name) => DOTTED_NAME_RE.test(name)).concat(fileGuards)
+  );
+  return [
+    {
+      framework: "express",
+      file: route.file,
+      line: route.startLine,
+      method,
+      route: unquote(route.matchedText.slice(path2.start, path2.end)),
+      guards,
+      calls: calleesIn(handlerText, route.file, [startLine, endLine], calls),
+      snippet: cutSnippet(handlerText)
+    }
+  ];
+}
+function middlewareByFile(matches) {
+  const byFile = /* @__PURE__ */ new Map();
+  for (const match of matches) {
+    for (const arg of splitArguments(match.matchedText)) {
+      const name = match.matchedText.slice(arg.start, arg.end);
+      if (DOTTED_NAME_RE.test(name)) byFile.set(match.file, [...byFile.get(match.file) ?? [], name]);
+    }
+  }
+  return byFile;
+}
+function calleesIn(handler, file2, [startLine, endLine], calls) {
+  const inHandler = calls.filter(
+    (call) => call.file === file2 && call.startLine >= startLine && call.endLine <= endLine && handler.includes(call.matchedText)
+  );
+  inHandler.sort(
+    (a, b) => a.startLine - b.startLine || handler.indexOf(a.matchedText) - handler.indexOf(b.matchedText)
+  );
+  const callees2 = [];
+  for (const call of inHandler) {
+    const callee = CALLEE_RE.exec(call.matchedText)?.[1];
+    if (callee) callees2.push(callee);
+  }
+  return dedupe(callees2);
+}
+function splitArguments(text) {
+  const open2 = text.indexOf("(");
+  if (open2 < 0) return [];
+  const args = [];
+  let depth = 0;
+  let quote;
+  let lineComment = false;
+  let blockComment = false;
+  let start = open2 + 1;
+  for (let i = open2 + 1; i < text.length; i++) {
+    const char = text[i];
+    const next = text[i + 1];
+    if (lineComment) {
+      if (char === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (char === "*" && next === "/") {
+        blockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (char === "\\") {
+        i++;
+      } else if (char === quote) {
+        quote = void 0;
+      }
+      continue;
+    }
+    if (char === "/" && next === "/") {
+      lineComment = true;
+      i++;
+    } else if (char === "/" && next === "*") {
+      blockComment = true;
+      i++;
+    } else if (char === "'" || char === '"' || char === "`") {
+      quote = char;
+    } else if (char === "(" || char === "[" || char === "{") {
+      depth++;
+    } else if (char === ")" && depth === 0) {
+      pushArgument(args, text, start, i);
+      return args;
+    } else if (char === ")" || char === "]" || char === "}") {
+      depth--;
+    } else if (char === "," && depth === 0) {
+      pushArgument(args, text, start, i);
+      start = i + 1;
+    }
+  }
+  pushArgument(args, text, start, text.length);
+  return args;
+}
+function pushArgument(args, text, from, to) {
+  while (from < to && /\s/.test(text[from])) from++;
+  while (to > from && /\s/.test(text[to - 1])) to--;
+  if (to > from) args.push({ start: from, end: to });
+}
+function unquote(path2) {
+  const first = path2[0];
+  return (first === '"' || first === "'" || first === "`") && path2.at(-1) === first ? path2.slice(1, -1) : path2;
+}
+function cutSnippet(text) {
+  const lines = text.split("\n");
+  return lines.length <= MAX_SNIPPET_LINES2 ? text : lines.slice(0, MAX_SNIPPET_LINES2).join("\n");
+}
+function newlines(text) {
+  return text.split("\n").length - 1;
+}
+function dedupe(values) {
+  return [...new Set(values)];
 }
 
 // src/extractors/fastapi.ts
@@ -31293,8 +31459,192 @@ async function extract4(_root, _exclude) {
 }
 
 // src/extractors/fastify.ts
-async function extract5(_root, _exclude) {
-  throw notImplemented("extractors.fastify");
+var LANGUAGE = ["javascript", "typescript"];
+var HTTP_METHODS = "^(get|post|put|patch|delete|head|options|all)$";
+var IDENTIFIER = "^[A-Za-z_$][A-Za-z0-9_$]*$";
+var QUOTED_PATH = "^[\"'`]/";
+var GUARD_HOOKS = ["preHandler", "onRequest"];
+var GUARD_HOOK_EVENT = `^["'](${GUARD_HOOKS.join("|")})["']$`;
+var RULE_PACK2 = [
+  {
+    id: "fastify.handler",
+    message: "A fastify route registration",
+    severity: "INFO",
+    languages: LANGUAGE,
+    patterns: [
+      { pattern: "$APP.$METHOD($PATH, ...)" },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: HTTP_METHODS } },
+      { "metavariable-regex": { metavariable: "$APP", regex: IDENTIFIER } },
+      { "metavariable-regex": { metavariable: "$PATH", regex: QUOTED_PATH } }
+    ]
+  },
+  {
+    id: "fastify.route",
+    message: "A fastify route object",
+    severity: "INFO",
+    languages: LANGUAGE,
+    patterns: [
+      { pattern: "$APP.route($OPTIONS)" },
+      { "metavariable-regex": { metavariable: "$APP", regex: IDENTIFIER } }
+    ]
+  },
+  {
+    id: "fastify.add-hook",
+    message: "A fastify hook",
+    severity: "INFO",
+    languages: LANGUAGE,
+    patterns: [
+      { pattern: "$APP.addHook($EVENT, ...)" },
+      { "metavariable-regex": { metavariable: "$APP", regex: IDENTIFIER } },
+      { "metavariable-regex": { metavariable: "$EVENT", regex: GUARD_HOOK_EVENT } }
+    ]
+  }
+];
+var RULE = { handler: "fastify.handler", route: "fastify.route", addHook: "fastify.add-hook" };
+var DOTTED_CALL = /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*\(/g;
+var NAMED_VALUE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+var FUNCTION = /^(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/;
+var CLOSERS = { "(": ")", "[": "]", "{": "}" };
+function splitTopLevel(text, separator) {
+  const parts = [];
+  let current = "";
+  const stack = [];
+  let quote;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quote) {
+      current += char;
+      if (char === "\\") {
+        current += text[i + 1] ?? "";
+        i += 1;
+      } else if (char === quote) {
+        quote = void 0;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+    } else if (char in CLOSERS) {
+      stack.push(CLOSERS[char]);
+    } else if (char === stack.at(-1)) {
+      stack.pop();
+    } else if (char === separator && stack.length === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts;
+}
+function callArguments(text) {
+  const open2 = text.indexOf("(");
+  const close = text.lastIndexOf(")");
+  if (open2 === -1 || close <= open2) return [];
+  return splitTopLevel(text.slice(open2 + 1, close), ",").map((argument) => argument.trim()).filter((argument) => argument.length > 0);
+}
+function objectEntries(text) {
+  const body = text.trim();
+  if (!body.startsWith("{") || !body.endsWith("}")) return [];
+  return splitTopLevel(body.slice(1, -1), ",").flatMap((entry) => {
+    const [key = "", ...value] = splitTopLevel(entry, ":");
+    const name = key.trim().replace(/^(["'])(.*)\1$/, "$2");
+    if (name.length === 0) return [];
+    return [[name, value.length === 0 ? name : value.join(":").trim()]];
+  });
+}
+function stringLiteral(text) {
+  if (text === void 0) return void 0;
+  return /^(["'`])(.*)\1$/s.exec(text.trim())?.[2];
+}
+function namedValue(text) {
+  const trimmed = text?.trim();
+  return trimmed !== void 0 && NAMED_VALUE.test(trimmed) ? trimmed : void 0;
+}
+function handlerValue(text) {
+  const trimmed = text?.trim();
+  if (trimmed === void 0) return void 0;
+  return namedValue(trimmed) ?? (FUNCTION.test(trimmed) ? trimmed : void 0);
+}
+function guardNames(value) {
+  if (value === void 0) return [];
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("[")) {
+    const name = namedValue(trimmed);
+    return name === void 0 ? [] : [name];
+  }
+  return splitTopLevel(trimmed.slice(1, -1), ",").flatMap(guardNames);
+}
+function guardsOf(entries) {
+  return unique2(entries.flatMap(([key, value]) => GUARD_HOOKS.includes(key) ? guardNames(value) : []));
+}
+function dottedCalls(text) {
+  return unique2([...text.matchAll(DOTTED_CALL)].flatMap((match) => match[1] === void 0 ? [] : [match[1]]));
+}
+function unique2(names) {
+  return [...new Set(names)];
+}
+function handlerFact2(options) {
+  return {
+    framework: "fastify",
+    file: options.match.file,
+    line: options.match.startLine,
+    method: options.method,
+    route: options.route,
+    guards: options.guards,
+    calls: dottedCalls(options.handler),
+    snippet: options.match.matchedText
+  };
+}
+function methodHandlers(match, fileGuards) {
+  const method = /^[A-Za-z_$][\w$]*\.([A-Za-z]+)\s*\(/.exec(match.matchedText)?.[1];
+  const [path2, ...rest] = callArguments(match.matchedText);
+  const route = stringLiteral(path2);
+  const handler = handlerValue(rest.at(-1));
+  if (method === void 0 || route === void 0 || handler === void 0) return [];
+  const guards = unique2([...guardsOf(objectEntries(rest[0])), ...fileGuards]);
+  return [handlerFact2({ match, method: method.toUpperCase(), route, handler, guards })];
+}
+function routeObjectHandlers(match, fileGuards) {
+  const entries = objectEntries(callArguments(match.matchedText)[0] ?? "");
+  const route = stringLiteral(entries.find(([key]) => key === "url" || key === "path")?.[1]);
+  const handler = handlerValue(entries.find(([key]) => key === "handler")?.[1]);
+  if (route === void 0 || handler === void 0) return [];
+  const methods = routeObjectMethods(entries.find(([key]) => key === "method")?.[1]);
+  const guards = unique2([...guardsOf(entries), ...fileGuards]);
+  return methods.map((method) => handlerFact2({ match, method, route, handler, guards }));
+}
+function routeObjectMethods(value) {
+  if (value === void 0) return [];
+  const list = value.trim().startsWith("[") ? splitTopLevel(value.trim().slice(1, -1), ",") : [value];
+  return unique2(
+    list.flatMap((entry) => {
+      const method = stringLiteral(entry);
+      return method === void 0 ? [] : [method.toUpperCase()];
+    })
+  );
+}
+function hookGuards(match) {
+  const [, guard] = callArguments(match.matchedText);
+  return guardNames(guard);
+}
+async function extract5(root, exclude) {
+  const matches = await scan({ rules: RULE_PACK2, root, exclude });
+  const fileGuards = /* @__PURE__ */ new Map();
+  for (const match of matches.filter((candidate) => candidate.ruleId === RULE.addHook)) {
+    fileGuards.set(match.file, unique2([...fileGuards.get(match.file) ?? [], ...hookGuards(match)]));
+  }
+  const handlers = matches.flatMap((match) => {
+    const guards = fileGuards.get(match.file) ?? [];
+    if (match.ruleId === RULE.handler) return methodHandlers(match, guards);
+    if (match.ruleId === RULE.route) return routeObjectHandlers(match, guards);
+    return [];
+  });
+  return { handlers: sortHandlers(handlers) };
+}
+function sortHandlers(handlers) {
+  return [...handlers].sort((a, b) => compareText(a.file, b.file) || a.line - b.line);
 }
 
 // src/extractors/nextjs.ts
@@ -31307,7 +31657,7 @@ var HANDLER_PATTERNS = [
   "export const $METHOD = ($...ARGS) => { ... }",
   "export const $METHOD = ($...ARGS) => $EXPR"
 ];
-var RULE_PACK2 = [
+var RULE_PACK3 = [
   {
     id: "nextjs-handler",
     languages: ["javascript", "typescript"],
@@ -31320,7 +31670,7 @@ var RULE_PACK2 = [
     ]
   }
 ];
-var MAX_SNIPPET_LINES2 = 20;
+var MAX_SNIPPET_LINES3 = 20;
 var ROUTE_FILE = /^app\/(?:(.*)\/)?route\.[tj]s$/;
 var FUNCTION_DECLARATION = /^export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/;
 var CONST_DECLARATION = /^export\s+const\s+([A-Za-z_$][\w$]*)\s*=/;
@@ -31348,7 +31698,7 @@ var KEYWORDS = /* @__PURE__ */ new Set([
   "yield"
 ]);
 async function extract6(root, exclude) {
-  const matches = await scan({ rules: RULE_PACK2, root, exclude });
+  const matches = await scan({ rules: RULE_PACK3, root, exclude });
   const handlers = /* @__PURE__ */ new Map();
   for (const match of matches) {
     const route = routeOf(match.file);
@@ -31366,7 +31716,7 @@ async function extract6(root, exclude) {
       // The extractor sees no invariant, so every body callee is a possible guard that M1 counts.
       guards: parsed.calls,
       calls: parsed.calls,
-      snippet: cutSnippet(match.matchedText.trimEnd())
+      snippet: cutSnippet2(match.matchedText.trimEnd())
     });
   }
   return { handlers: [...handlers.values()] };
@@ -31444,13 +31794,13 @@ function codeOnly(text) {
   }
   return code;
 }
-function cutSnippet(snippet) {
+function cutSnippet2(snippet) {
   const lines = snippet.split("\n");
-  return lines.length <= MAX_SNIPPET_LINES2 ? snippet : lines.slice(0, MAX_SNIPPET_LINES2).join("\n");
+  return lines.length <= MAX_SNIPPET_LINES3 ? snippet : lines.slice(0, MAX_SNIPPET_LINES3).join("\n");
 }
 
 // src/facts/index.ts
-var MAX_SNIPPET_LINES3 = 20;
+var MAX_SNIPPET_LINES4 = 20;
 var EXTRACTORS = {
   express: extract3,
   fastify: extract5,
@@ -31471,11 +31821,11 @@ function mergeFactIndexes(frameworks, partials) {
   const handlers = sortByFileThenLine(
     partials.flatMap((partial2) => partial2.handlers ?? []).map((handler) => ({
       ...handler,
-      snippet: cutSnippet2(handler.snippet)
+      snippet: cutSnippet3(handler.snippet)
     }))
   );
   const sinks = sortByFileThenLine(
-    partials.flatMap((partial2) => partial2.sinks ?? []).map((sink) => ({ ...sink, snippet: cutSnippet2(sink.snippet) }))
+    partials.flatMap((partial2) => partial2.sinks ?? []).map((sink) => ({ ...sink, snippet: cutSnippet3(sink.snippet) }))
   );
   const models = sortByFileThenLine(partials.flatMap((partial2) => partial2.models ?? []));
   const calls = mergeCalls(partials.flatMap((partial2) => partial2.calls ?? []));
@@ -31502,17 +31852,17 @@ function sinkLine(sink) {
   const fields = sink.fields.length === 0 ? "" : ` fields: ${sink.fields.join(", ")}`;
   return `  ${sink.file}:${sink.line} ${sink.catalog} ${sink.callee}${fields}`;
 }
-function cutSnippet2(snippet) {
+function cutSnippet3(snippet) {
   const lines = snippet.split("\n");
-  return lines.length <= MAX_SNIPPET_LINES3 ? snippet : lines.slice(0, MAX_SNIPPET_LINES3).join("\n");
+  return lines.length <= MAX_SNIPPET_LINES4 ? snippet : lines.slice(0, MAX_SNIPPET_LINES4).join("\n");
 }
 function sortByFileThenLine(facts) {
-  const unique2 = /* @__PURE__ */ new Map();
+  const unique3 = /* @__PURE__ */ new Map();
   for (const fact of facts) {
     const key = JSON.stringify(fact);
-    if (!unique2.has(key)) unique2.set(key, fact);
+    if (!unique3.has(key)) unique3.set(key, fact);
   }
-  return [...unique2.values()].sort((a, b) => compareText(a.file, b.file) || a.line - b.line);
+  return [...unique3.values()].sort((a, b) => compareText(a.file, b.file) || a.line - b.line);
 }
 function mergeCalls(calls) {
   const byCallee = /* @__PURE__ */ new Map();
