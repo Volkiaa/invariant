@@ -1,0 +1,4 @@
+version: 1
+exclude: ["node_modules/**", "dist/**", "build/**", ".venv/**", "venv/**", ".next/**"]
+llm: { provider: anthropic, model: claude-sonnet-5-5, api_key_env: ANTHROPIC_API_KEY }
+mining: { min_support: 0.8 }
