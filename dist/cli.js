@@ -30811,45 +30811,70 @@ function compareText(a, b) {
 }
 
 // src/extractors/common.ts
-async function extract(_root, _exclude) {
-  throw notImplemented("extractors.common");
-}
+import { readFileSync as readFileSync4 } from "node:fs";
+import { join as join4 } from "node:path";
 
-// src/extractors/detect.ts
-import { existsSync as existsSync3, readdirSync as readdirSync2, readFileSync as readFileSync4 } from "node:fs";
-import { join as join3 } from "node:path";
-var NPM_FRAMEWORKS = { express: "express", fastify: "fastify", next: "nextjs" };
-var PYTHON_FRAMEWORKS = { django: "django", fastapi: "fastapi" };
-function detectFrameworks(root) {
-  const found = /* @__PURE__ */ new Set([...detectNode(root), ...detectPython(root)]);
-  return FRAMEWORKS.filter((framework) => found.has(framework));
-}
-function detectNode(root) {
-  const path2 = join3(root, "package.json");
-  if (!existsSync3(path2)) return [];
-  const pkg = readPackageJson(path2);
-  const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
-  return names.flatMap((name) => NPM_FRAMEWORKS[name] ?? []);
-}
-function readPackageJson(path2) {
-  try {
-    return JSON.parse(readFileSync4(path2, "utf8"));
-  } catch (err) {
-    throw new InvariantError(`package.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+// src/compilers/catalog.ts
+var SINK_CATALOG = {
+  js: {
+    log: [
+      "console.log(...)",
+      "console.info(...)",
+      "console.warn(...)",
+      "console.error(...)",
+      "console.debug(...)",
+      "logger.log(...)",
+      "logger.info(...)",
+      "logger.warn(...)",
+      "logger.error(...)",
+      "logger.debug(...)",
+      "log.log(...)",
+      "log.info(...)",
+      "log.warn(...)",
+      "log.error(...)",
+      "log.debug(...)"
+    ],
+    "http-response": [
+      "res.json(...)",
+      "res.send(...)",
+      "reply.send(...)",
+      "Response.json(...)",
+      "NextResponse.json(...)"
+    ],
+    analytics: ["analytics.track(...)", "posthog.capture(...)", "mixpanel.track(...)"],
+    "error-report": [
+      "Sentry.captureException(...)",
+      "Sentry.captureMessage(...)",
+      "Sentry.setUser(...)",
+      "Sentry.setContext(...)"
+    ]
+  },
+  python: {
+    log: [
+      "logging.debug(...)",
+      "logging.info(...)",
+      "logging.warning(...)",
+      "logging.error(...)",
+      "logging.exception(...)",
+      "logging.critical(...)",
+      "logger.debug(...)",
+      "logger.info(...)",
+      "logger.warning(...)",
+      "logger.error(...)",
+      "logger.exception(...)",
+      "logger.critical(...)",
+      "print(...)"
+    ],
+    "http-response": ["JsonResponse(...)", "HttpResponse(...)", "JSONResponse(...)"],
+    analytics: ["analytics.track(...)", "posthog.capture(...)"],
+    "error-report": [
+      "sentry_sdk.capture_exception(...)",
+      "sentry_sdk.capture_message(...)",
+      "sentry_sdk.set_user(...)",
+      "sentry_sdk.set_context(...)"
+    ]
   }
-}
-function detectPython(root) {
-  const files = readdirSync2(root).filter((name) => /^requirements.*\.txt$/.test(name));
-  if (existsSync3(join3(root, "pyproject.toml"))) files.push("pyproject.toml");
-  const text = files.map((name) => dependencyText(join3(root, name))).join("\n");
-  return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
-}
-function dependencyText(path2) {
-  return readFileSync4(path2, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n").toLowerCase();
-}
-function mentions(text, packageName) {
-  return new RegExp(`(^|[^\\w.-])${packageName}(?![\\w.-])`).test(text);
-}
+};
 
 // src/engine/index.ts
 var import_yaml2 = __toESM(require_dist(), 1);
@@ -30858,7 +30883,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname as dirname2, join as join4, sep as sep2 } from "node:path";
+import { dirname as dirname2, join as join3, sep as sep2 } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
@@ -30887,8 +30912,8 @@ function opengrepAsset(platform, arch) {
   return asset;
 }
 function opengrepCachePath(env) {
-  const cacheHome = env.XDG_CACHE_HOME || join4(env.HOME ?? homedir(), ".cache");
-  return join4(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
+  const cacheHome = env.XDG_CACHE_HOME || join3(env.HOME ?? homedir(), ".cache");
+  return join3(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
 }
 var ensured;
 function ensureOpengrep() {
@@ -30901,9 +30926,9 @@ function ensureOpengrep() {
 async function scan(options) {
   if (options.files?.length === 0) return [];
   const binary = await ensureOpengrep();
-  const configDir = await mkdtemp(join4(tmpdir(), "invariant-rules-"));
+  const configDir = await mkdtemp(join3(tmpdir(), "invariant-rules-"));
   try {
-    const configPath = join4(configDir, "rules.yml");
+    const configPath = join3(configDir, "rules.yml");
     await writeFile(configPath, (0, import_yaml2.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
     const args = [
       "scan",
@@ -31006,7 +31031,7 @@ async function toMatches(report, root) {
   for (const result of report.results) {
     let buffer = buffers.get(result.path);
     if (buffer === void 0) {
-      buffer = await readFile(join4(root, result.path));
+      buffer = await readFile(join3(root, result.path));
       buffers.set(result.path, buffer);
     }
     matches.push({
@@ -31021,6 +31046,138 @@ async function toMatches(report, root) {
 }
 function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// src/extractors/common.ts
+var ENGINE_LANGUAGES = { js: ["javascript", "typescript"], python: ["python"] };
+var DANGEROUS_CALLEES = /* @__PURE__ */ new Set(["eval", "exec", "os.system", "pickle.loads", "yaml.load", "Function"]);
+var SHELL_TRUE_PATTERN = /shell\s*=\s*True/;
+var FIELD_PATTERN = /(?<=[A-Za-z_$][\w$]*\??\.)[A-Za-z_$][\w$]*(?![(\w$])/g;
+var INDEXED_FIELD_PATTERN = /(?<=[A-Za-z_$][\w$]*\[\s*["'])[\w$]+(?=["']\s*\])/g;
+var SINK_RULES = LANGUAGES.flatMap(
+  (language) => SINK_CATALOG_IDS.map((catalog) => ({
+    catalog,
+    rule: {
+      id: `sink.${language}.${catalog}`,
+      languages: ENGINE_LANGUAGES[language],
+      message: `Sink ${catalog}`,
+      severity: "INFO",
+      "pattern-either": SINK_CATALOG[language][catalog].map((pattern) => ({ pattern }))
+    }
+  }))
+);
+var CALL_RULES = LANGUAGES.map((language) => ({
+  id: `call.${language}`,
+  languages: ENGINE_LANGUAGES[language],
+  message: "Call",
+  severity: "INFO",
+  pattern: "$CALLEE(...)"
+}));
+var SINK_RULES_BY_ID = new Map(SINK_RULES.map((sink) => [sink.rule.id, sink]));
+async function extract(root, exclude) {
+  const matches = await scan({ rules: [...SINK_RULES.map((sink) => sink.rule), ...CALL_RULES], root, exclude });
+  const lines = lineReader(root);
+  const sinks = [];
+  const callMatches = [];
+  for (const match of matches) {
+    const sink = SINK_RULES_BY_ID.get(match.ruleId);
+    if (sink === void 0) {
+      callMatches.push(match);
+      continue;
+    }
+    const { callee, args } = splitCall(match.matchedText);
+    sinks.push({
+      catalog: sink.catalog,
+      file: match.file,
+      line: match.startLine,
+      callee,
+      fields: fieldNames(args),
+      snippet: callSnippet(lines(match.file), match)
+    });
+  }
+  return { sinks, calls: callFacts(callMatches) };
+}
+function lineReader(root) {
+  const cache = /* @__PURE__ */ new Map();
+  return (file2) => {
+    let lines = cache.get(file2);
+    if (lines === void 0) {
+      lines = readFileSync4(join4(root, file2), "utf8").split("\n");
+      cache.set(file2, lines);
+    }
+    return lines;
+  };
+}
+function splitCall(text) {
+  const open2 = text.indexOf("(");
+  if (open2 === -1) return { callee: text.trim(), args: "" };
+  return { callee: callName(text.slice(0, open2)), args: text.slice(open2 + 1, text.lastIndexOf(")")) };
+}
+function callName(beforeParenthesis) {
+  return /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.exec(beforeParenthesis)?.[0] ?? beforeParenthesis.trim();
+}
+function fieldNames(args) {
+  const fields = [...args.match(FIELD_PATTERN) ?? [], ...args.match(INDEXED_FIELD_PATTERN) ?? []];
+  return [...new Set(fields)].sort(compareText);
+}
+function callSnippet(lines, match) {
+  return lines.slice(match.startLine - 1, match.endLine).join("\n");
+}
+function callFacts(matches) {
+  const calls = /* @__PURE__ */ new Map();
+  const places = /* @__PURE__ */ new Set();
+  for (const match of matches) {
+    const { callee, args } = splitCall(match.matchedText);
+    const place = `${match.file}\0${match.startLine}\0${callee}`;
+    if (places.has(place)) continue;
+    places.add(place);
+    const call = calls.get(callee) ?? { count: 0, files: /* @__PURE__ */ new Set(), dangerous: false };
+    call.count += 1;
+    call.files.add(match.file);
+    call.dangerous ||= isDangerousCall(callee, args);
+    calls.set(callee, call);
+  }
+  return [...calls].filter(([, call]) => call.count >= 2 || call.dangerous).map(([callee, call]) => ({ callee, count: call.count, files: [...call.files].sort(compareText) })).sort((a, b) => compareText(a.callee, b.callee));
+}
+function isDangerousCall(callee, args) {
+  if (DANGEROUS_CALLEES.has(callee) || callee.startsWith("child_process.")) return true;
+  return callee.startsWith("subprocess.") && SHELL_TRUE_PATTERN.test(args);
+}
+
+// src/extractors/detect.ts
+import { existsSync as existsSync3, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "node:fs";
+import { join as join5 } from "node:path";
+var NPM_FRAMEWORKS = { express: "express", fastify: "fastify", next: "nextjs" };
+var PYTHON_FRAMEWORKS = { django: "django", fastapi: "fastapi" };
+function detectFrameworks(root) {
+  const found = /* @__PURE__ */ new Set([...detectNode(root), ...detectPython(root)]);
+  return FRAMEWORKS.filter((framework) => found.has(framework));
+}
+function detectNode(root) {
+  const path2 = join5(root, "package.json");
+  if (!existsSync3(path2)) return [];
+  const pkg = readPackageJson(path2);
+  const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
+  return names.flatMap((name) => NPM_FRAMEWORKS[name] ?? []);
+}
+function readPackageJson(path2) {
+  try {
+    return JSON.parse(readFileSync5(path2, "utf8"));
+  } catch (err) {
+    throw new InvariantError(`package.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+function detectPython(root) {
+  const files = readdirSync2(root).filter((name) => /^requirements.*\.txt$/.test(name));
+  if (existsSync3(join5(root, "pyproject.toml"))) files.push("pyproject.toml");
+  const text = files.map((name) => dependencyText(join5(root, name))).join("\n");
+  return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
+}
+function dependencyText(path2) {
+  return readFileSync5(path2, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n").toLowerCase();
+}
+function mentions(text, packageName) {
+  return new RegExp(`(^|[^\\w.-])${packageName}(?![\\w.-])`).test(text);
 }
 
 // src/extractors/django.ts
