@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,9 +46,11 @@ export function listFiles(dir) {
 export function markerLocation(dir, marker) {
   const hits = [];
   for (const full of listFiles(dir)) {
-    readFileSync(full, "utf8").split("\n").forEach((text, i) => {
-      if (new RegExp(`\\b${marker}\\b`).test(text)) hits.push({ file: relative(dir, full), line: i + 1 });
-    });
+    readFileSync(full, "utf8")
+      .split("\n")
+      .forEach((text, i) => {
+        if (new RegExp(`\\b${marker}\\b`).test(text)) hits.push({ file: relative(dir, full), line: i + 1 });
+      });
   }
   if (hits.length !== 1) throw new Error(`marker ${marker} found ${hits.length} times in ${dir}`);
   return hits[0];
@@ -57,5 +59,8 @@ export function markerLocation(dir, marker) {
 /** JSON is valid YAML, so invariant files are written as JSON without a YAML dependency. */
 export function writeInvariant(dir, invariant) {
   mkdirSync(join(dir, ".invariant", "invariants"), { recursive: true });
-  writeFileSync(join(dir, ".invariant", "invariants", `${invariant.id}.yml`), `${JSON.stringify(invariant, null, 2)}\n`);
+  writeFileSync(
+    join(dir, ".invariant", "invariants", `${invariant.id}.yml`),
+    `${JSON.stringify(invariant, null, 2)}\n`,
+  );
 }

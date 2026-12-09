@@ -20,34 +20,44 @@ export async function startFakeGitHub({ prFiles = [], openPulls = [], sarifStatu
     const p = url.pathname.replace(/^\/api\/v3/, "");
     const m = (re) => p.match(re);
     let r;
-    if (req.method === "GET" && (r = m(/^\/repos\/[^/]+\/[^/]+$/))) return send(200, { default_branch: "main", full_name: "acme/app" });
+    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+$/))
+      return send(200, { default_branch: "main", full_name: "acme/app" });
     if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/files$/)) return send(200, prFiles);
-    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments$/)) return send(200, state.reviewComments);
+    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments$/))
+      return send(200, state.reviewComments);
     if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews$/)) {
       for (const c of body.comments ?? []) state.reviewComments.push({ id: state.nextId++, ...c });
       return send(200, { id: state.nextId++ });
     }
-    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/)) return send(200, state.issueComments);
+    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/))
+      return send(200, state.issueComments);
     if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/)) {
       const c = { id: state.nextId++, body: body.body };
       state.issueComments.push(c);
       return send(201, c);
     }
-    if (req.method === "PATCH" && (r = m(/^\/repos\/[^/]+\/[^/]+\/issues\/comments\/(\d+)$/))) {
+    r = req.method === "PATCH" ? m(/^\/repos\/[^/]+\/[^/]+\/issues\/comments\/(\d+)$/) : null;
+    if (r) {
       const c = state.issueComments.find((x) => x.id === Number(r[1]));
       if (!c) return send(404, { message: "Not Found" });
       c.body = body.body;
       return send(200, c);
     }
     if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/code-scanning\/sarifs$/)) {
-      return sarifStatus < 300 ? send(sarifStatus, { id: "sarif-1" }) : send(sarifStatus, { message: "Resource not accessible by integration" });
+      return sarifStatus < 300
+        ? send(sarifStatus, { id: "sarif-1" })
+        : send(sarifStatus, { message: "Resource not accessible by integration" });
     }
-    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/git\/ref\/heads\/.+$/)) return send(200, { object: { sha: "a".repeat(40) } });
-    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/git\/commits\/\w+$/)) return send(200, { sha: "a".repeat(40), tree: { sha: "b".repeat(40) } });
-    if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/git\/(blobs|trees|commits)$/)) return send(201, { sha: String(state.nextId++).padStart(40, "c") });
+    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/git\/ref\/heads\/.+$/))
+      return send(200, { object: { sha: "a".repeat(40) } });
+    if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/git\/commits\/\w+$/))
+      return send(200, { sha: "a".repeat(40), tree: { sha: "b".repeat(40) } });
+    if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/git\/(blobs|trees|commits)$/))
+      return send(201, { sha: String(state.nextId++).padStart(40, "c") });
     if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/git\/refs$/)) return send(201, { ref: body.ref });
     if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/pulls$/)) return send(200, openPulls);
-    if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/pulls$/)) return send(201, { number: 7, html_url: "http://example.invalid/pull/7" });
+    if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/pulls$/))
+      return send(201, { number: 7, html_url: "http://example.invalid/pull/7" });
     return send(404, { message: "Not Found" });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

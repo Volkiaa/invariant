@@ -14,14 +14,23 @@ export async function startFakeLlm(responses) {
     state.requests.push(body);
     const content = responses[Math.min(state.requests.length - 1, responses.length - 1)];
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({
-      id: `chatcmpl-${state.requests.length}`, object: "chat.completion", created: 0, model: body.model,
-      choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-    }));
+    res.end(
+      JSON.stringify({
+        id: `chatcmpl-${state.requests.length}`,
+        object: "chat.completion",
+        created: 0,
+        model: body.model,
+        choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+    );
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${server.address().port}/v1`, state, close: () => new Promise((r) => server.close(r)) };
+  return {
+    url: `http://127.0.0.1:${server.address().port}/v1`,
+    state,
+    close: () => new Promise((r) => server.close(r)),
+  };
 }
 
 /** The recorded mining response for a fixture: its 4 expected invariants as candidates, plus 3 bad candidates. */
@@ -35,9 +44,29 @@ export function recordedCandidates(expected) {
     content: JSON.stringify({
       candidates: [
         ...good,
-        { ...strip(guard), id: "superuser-guard", guard: { ...guard.guard, guard: lang === "js" ? "requireSuperuser" : "require_superuser" } },
-        { id: "ghost-forbidden", kind: "forbidden", language: lang, description: "Nothing here.", scope: ["does-not-exist/**"], forbidden: { call: "eval" }, rationale: "x" },
-        { id: "bad-name", kind: "forbidden", language: lang, description: "Bad name.", scope: ["**"], forbidden: { call: 'exec("x")' }, rationale: "x" },
+        {
+          ...strip(guard),
+          id: "superuser-guard",
+          guard: { ...guard.guard, guard: lang === "js" ? "requireSuperuser" : "require_superuser" },
+        },
+        {
+          id: "ghost-forbidden",
+          kind: "forbidden",
+          language: lang,
+          description: "Nothing here.",
+          scope: ["does-not-exist/**"],
+          forbidden: { call: "eval" },
+          rationale: "x",
+        },
+        {
+          id: "bad-name",
+          kind: "forbidden",
+          language: lang,
+          description: "Bad name.",
+          scope: ["**"],
+          forbidden: { call: 'exec("x")' },
+          rationale: "x",
+        },
       ],
     }),
   };

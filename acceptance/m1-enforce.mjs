@@ -1,12 +1,30 @@
 // Acceptance for docs/milestones/m1-enforce.md. Run: pnpm build && node acceptance/m1-enforce.mjs
 // Live criteria (C20) run only with INVARIANT_LIVE=1 and an authenticated `gh`.
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
-  FIXTURE_NAMES, LIVE, REPO_ROOT, assert, cli, commitAll, copyFixture, criterion, decodeSarif, eq, expectedFor, finish,
-  git, markerLocation, pullRequestEvent, runAction, sh, skip, startFakeGitHub, writeInvariant,
+  assert,
+  cli,
+  commitAll,
+  copyFixture,
+  criterion,
+  decodeSarif,
+  eq,
+  expectedFor,
+  FIXTURE_NAMES,
+  finish,
+  git,
+  LIVE,
+  markerLocation,
+  pullRequestEvent,
+  REPO_ROOT,
+  runAction,
+  sh,
+  skip,
+  startFakeGitHub,
+  writeInvariant,
 } from "./lib.mjs";
 
 const ALL_IDS = ["admin-guard", "no-email-in-logs", "webhook-verified-first", "no-dangerous-call"];
@@ -41,10 +59,18 @@ await criterion("C1", "init creates the .invariant layout", () => {
   const dir = copyFixture("express-app");
   const r = cli(dir, ["init"]);
   eq(r.code, 0, `exit code (stderr: ${r.stderr})`);
-  for (const f of ["config.yml", "invariants", "baseline.json", "rejected.yml"]) assert(existsSync(join(dir, ".invariant", f)), `missing .invariant/${f}`);
-  eq(JSON.parse(readFileSync(join(dir, ".invariant/baseline.json"), "utf8")), { version: 1, entries: [] }, "baseline.json");
+  for (const f of ["config.yml", "invariants", "baseline.json", "rejected.yml"])
+    assert(existsSync(join(dir, ".invariant", f)), `missing .invariant/${f}`);
+  eq(
+    JSON.parse(readFileSync(join(dir, ".invariant/baseline.json"), "utf8")),
+    { version: 1, entries: [] },
+    "baseline.json",
+  );
   eq(parseYaml(readFileSync(join(dir, ".invariant/rejected.yml"), "utf8")), [], "rejected.yml");
-  assert(readFileSync(join(dir, ".gitignore"), "utf8").split("\n").includes(".invariant/candidates/"), ".gitignore lacks .invariant/candidates/");
+  assert(
+    readFileSync(join(dir, ".gitignore"), "utf8").split("\n").includes(".invariant/candidates/"),
+    ".gitignore lacks .invariant/candidates/",
+  );
 });
 
 await criterion("C2", "init refuses an existing .invariant/", () => {
@@ -65,8 +91,14 @@ for (const name of FIXTURE_NAMES) {
     eq(r.json.result, "fail", "result");
     eq(r.json.scan, "full", "scan");
     for (const e of expectedFor(name).invariants) {
-      const got = r.json.violations.filter((v) => v.invariant === e.invariant.id).map((v) => ({ file: v.file, line: v.line }));
-      eq(got, e.expect.outliers.map((m) => markerLocation(dir, m)), `${e.invariant.id} violations`);
+      const got = r.json.violations
+        .filter((v) => v.invariant === e.invariant.id)
+        .map((v) => ({ file: v.file, line: v.line }));
+      eq(
+        got,
+        e.expect.outliers.map((m) => markerLocation(dir, m)),
+        `${e.invariant.id} violations`,
+      );
     }
   });
   await criterion("C4", `${name}: targets and holding match expected.json`, () => {
@@ -74,7 +106,11 @@ for (const name of FIXTURE_NAMES) {
     const r = cli(dir, ["check", "--json"]);
     for (const e of expectedFor(name).invariants) {
       const inv = r.json.invariants.find((i) => i.id === e.invariant.id);
-      eq({ status: inv?.status, targets: inv?.targets, holding: inv?.holding }, { status: "violated", targets: e.expect.targets, holding: e.expect.holding }, e.invariant.id);
+      eq(
+        { status: inv?.status, targets: inv?.targets, holding: inv?.holding },
+        { status: "violated", targets: e.expect.targets, holding: e.expect.holding },
+        e.invariant.id,
+      );
     }
   });
 }
@@ -83,16 +119,25 @@ await criterion("C5", "update-baseline records the named invariants and check th
   const dir = adopted("express-app");
   cli(dir, ["check", "--update-baseline", "admin-guard", "--json"]);
   let base = JSON.parse(readFileSync(join(dir, ".invariant/baseline.json"), "utf8"));
-  eq(base.entries.map((e) => e.invariant), ["admin-guard"], "only admin-guard recorded");
+  eq(
+    base.entries.map((e) => e.invariant),
+    ["admin-guard"],
+    "only admin-guard recorded",
+  );
   cli(dir, ["check", "--update-baseline", ...ALL_IDS.slice(1), "--json"]);
   base = JSON.parse(readFileSync(join(dir, ".invariant/baseline.json"), "utf8"));
-  const sorted = [...base.entries].sort((a, b) => `${a.invariant}\0${a.file}\0${a.fingerprint}`.localeCompare(`${b.invariant}\0${b.file}\0${b.fingerprint}`));
+  const sorted = [...base.entries].sort((a, b) =>
+    `${a.invariant}\0${a.file}\0${a.fingerprint}`.localeCompare(`${b.invariant}\0${b.file}\0${b.fingerprint}`),
+  );
   eq(base.entries, sorted, "baseline sorted");
   eq(base.entries.length, 4, "baseline entries");
   const r = cli(dir, ["check", "--json"]);
   eq(r.code, 0, `exit code (stderr: ${r.stderr})`);
   eq(r.json.result, "pass", "result");
-  assert(r.json.violations.every((v) => v.baselined === true), "all violations baselined");
+  assert(
+    r.json.violations.every((v) => v.baselined === true),
+    "all violations baselined",
+  );
 });
 
 await criterion("C6", "a new violation after the baseline fails alone", () => {
@@ -101,7 +146,11 @@ await criterion("C6", "a new violation after the baseline fails alone", () => {
   const r = cli(dir, ["check", "--json"]);
   eq(r.code, 1, "exit code");
   eq(r.json.result, "fail", "result");
-  eq(r.json.violations.filter((v) => !v.baselined).map((v) => [v.invariant, v.file, v.line]), [["admin-guard", "src/routes/admin.js", line]], "new violations");
+  eq(
+    r.json.violations.filter((v) => !v.baselined).map((v) => [v.invariant, v.file, v.line]),
+    [["admin-guard", "src/routes/admin.js", line]],
+    "new violations",
+  );
 });
 
 await criterion("C7", "fingerprints survive line shifts", () => {
@@ -119,10 +168,20 @@ await criterion("C8", "a fixed outlier is reported as resolved and update-baseli
   const dir = baselined("express-app");
   const { file } = markerLocation(dir, "ref:x4");
   const p = join(dir, file);
-  writeFileSync(p, readFileSync(p, "utf8").split("\n").filter((l) => !l.includes("ref:x4")).join("\n"));
+  writeFileSync(
+    p,
+    readFileSync(p, "utf8")
+      .split("\n")
+      .filter((l) => !l.includes("ref:x4"))
+      .join("\n"),
+  );
   const r = cli(dir, ["check", "--json"]);
   eq(r.json.result, "pass", "result");
-  eq(r.json.resolved_baseline.map((e) => e.invariant), ["no-dangerous-call"], "resolved_baseline");
+  eq(
+    r.json.resolved_baseline.map((e) => e.invariant),
+    ["no-dangerous-call"],
+    "resolved_baseline",
+  );
   cli(dir, ["check", "--update-baseline", "no-dangerous-call", "--json"]);
   const base = JSON.parse(readFileSync(join(dir, ".invariant/baseline.json"), "utf8"));
   assert(!base.entries.some((e) => e.invariant === "no-dangerous-call"), "entry not pruned");
@@ -135,7 +194,10 @@ await criterion("C9", "warn violations do not fail", () => {
   eq(r.code, 0, `exit code (stderr: ${r.stderr})`);
   eq(r.json.result, "pass", "result");
   eq(r.json.violations.length, 4, "violations listed");
-  assert(r.json.violations.every((v) => v.severity === "warn"), "severity warn");
+  assert(
+    r.json.violations.every((v) => v.severity === "warn"),
+    "severity warn",
+  );
 });
 
 for (const severity of ["block", "warn"]) {
@@ -169,12 +231,23 @@ for (const [label, inv, field, fileName] of INVALID) {
     const name = fileName ?? `${inv.id}.yml`;
     writeFileSync(join(dir, ".invariant/invariants", name), `${JSON.stringify(inv, null, 2)}\n`);
     const cache = mkdtempSync(join(tmpdir(), "invariant-cache-"));
-    for (const args of [["check", "--json"], ["status", "--json"], ["compile", inv.id]]) {
+    for (const args of [
+      ["check", "--json"],
+      ["status", "--json"],
+      ["compile", inv.id],
+    ]) {
       const r = cli(dir, args, { XDG_CACHE_HOME: cache });
       eq(r.code, 2, `${args[0]} exit code`);
-      assert(r.stderr.includes(name) && r.stderr.includes(field), `${args[0]} stderr must name ${name} and ${field}: ${r.stderr}`);
+      assert(
+        r.stderr.includes(name) && r.stderr.includes(field),
+        `${args[0]} stderr must name ${name} and ${field}: ${r.stderr}`,
+      );
     }
-    eq(readdirSync(cache).flatMap((d) => readdirSync(join(cache, d))), [], "Opengrep was downloaded, so it ran before validation");
+    eq(
+      readdirSync(cache).flatMap((d) => readdirSync(join(cache, d))),
+      [],
+      "Opengrep was downloaded, so it ran before validation",
+    );
   });
 }
 
@@ -210,7 +283,10 @@ await criterion("C13", "status lists the baseline and exits 0", () => {
     const inv = r.json.invariants.find((i) => i.id === id);
     assert(inv && ["ok", "violated", "stale"].includes(inv.status), `${id} status`);
     eq(inv.baseline.length, 1, `${id} baseline entries`);
-    assert(inv.baseline.every((b) => b.file && b.line && b.fingerprint?.startsWith("sha256:")), `${id} baseline entry shape`);
+    assert(
+      inv.baseline.every((b) => b.file && b.line && b.fingerprint?.startsWith("sha256:")),
+      `${id} baseline entry shape`,
+    );
   }
 });
 
@@ -247,21 +323,37 @@ await criterion("C15", "Action on a PR: one inline comment, one summary comment,
   const { dir, line, sha, prFiles } = prSetup();
   const gh = await startFakeGitHub({ prFiles });
   try {
-    const r = await runAction({ workspace: dir, eventName: "pull_request", event: pullRequestEvent({ sha }), apiUrl: gh.url });
+    const r = await runAction({
+      workspace: dir,
+      eventName: "pull_request",
+      event: pullRequestEvent({ sha }),
+      apiUrl: gh.url,
+    });
     eq(r.code, 1, `exit code (stderr: ${r.stderr.slice(0, 500)})`);
     const reviews = posts(gh, /\/pulls\/1\/reviews$/);
     eq(reviews.length, 1, "reviews posted");
     const comments = reviews[0].body.comments;
-    eq(comments.map((c) => [c.path, c.line]), [["src/routes/admin.js", line]], "inline comments");
-    for (const s of ["admin-guard", guardInv.description, "<!-- invariant:fp=sha256:"]) assert(comments[0].body.includes(s), `comment lacks ${s}`);
+    eq(
+      comments.map((c) => [c.path, c.line]),
+      [["src/routes/admin.js", line]],
+      "inline comments",
+    );
+    for (const s of ["admin-guard", guardInv.description, "<!-- invariant:fp=sha256:"])
+      assert(comments[0].body.includes(s), `comment lacks ${s}`);
     const summaries = posts(gh, /\/issues\/1\/comments$/);
     eq(summaries.length, 1, "summary comments");
     assert(summaries[0].body.body.startsWith("<!-- invariant:summary -->"), "summary marker");
     const sarif = posts(gh, /\/code-scanning\/sarifs$/);
     eq(sarif.length, 1, "SARIF uploads");
     eq(sarif[0].body.commit_sha, sha, "SARIF commit_sha");
-    eq(decodeSarif(sarif[0].body).runs[0].results.map((x) => x.ruleId), ["admin-guard"], "SARIF results");
-  } finally { await gh.close(); }
+    eq(
+      decodeSarif(sarif[0].body).runs[0].results.map((x) => x.ruleId),
+      ["admin-guard"],
+      "SARIF results",
+    );
+  } finally {
+    await gh.close();
+  }
 });
 
 await criterion("C16", "a second run does not repeat comments and updates the summary", async () => {
@@ -272,11 +364,23 @@ await criterion("C16", "a second run does not repeat comments and updates the su
     const before = gh.state.requests.length;
     await runAction({ workspace: dir, eventName: "pull_request", event: pullRequestEvent({ sha }), apiUrl: gh.url });
     const second = gh.state.requests.slice(before);
-    const newComments = second.filter((r) => r.method === "POST" && /\/pulls\/1\/reviews$/.test(r.path)).flatMap((r) => r.body.comments ?? []);
+    const newComments = second
+      .filter((r) => r.method === "POST" && /\/pulls\/1\/reviews$/.test(r.path))
+      .flatMap((r) => r.body.comments ?? []);
     eq(newComments.length, 0, "new inline comments");
-    eq(second.filter((r) => r.method === "POST" && /\/issues\/1\/comments$/.test(r.path)).length, 0, "new summary comments");
-    eq(second.filter((r) => r.method === "PATCH" && /\/issues\/comments\/\d+$/.test(r.path)).length, 1, "summary updates");
-  } finally { await gh.close(); }
+    eq(
+      second.filter((r) => r.method === "POST" && /\/issues\/1\/comments$/.test(r.path)).length,
+      0,
+      "new summary comments",
+    );
+    eq(
+      second.filter((r) => r.method === "PATCH" && /\/issues\/comments\/\d+$/.test(r.path)).length,
+      1,
+      "summary updates",
+    );
+  } finally {
+    await gh.close();
+  }
 });
 
 await criterion("C17", "violations outside the diff go to the summary only", async () => {
@@ -285,23 +389,47 @@ await criterion("C17", "violations outside the diff go to the summary only", asy
   try {
     await runAction({ workspace: dir, eventName: "pull_request", event: pullRequestEvent({ sha }), apiUrl: gh.url });
     const comments = posts(gh, /\/pulls\/1\/reviews$/).flatMap((r) => r.body.comments ?? []);
-    eq(comments.map((c) => c.path), ["src/routes/admin.js"], "inline comment paths");
+    eq(
+      comments.map((c) => c.path),
+      ["src/routes/admin.js"],
+      "inline comment paths",
+    );
     const summary = posts(gh, /\/issues\/1\/comments$/)[0]?.body.body ?? "";
-    assert(summary.includes("src/routes/users.js") && summary.includes("no-email-in-logs"), "summary lacks the outside-diff violation");
-  } finally { await gh.close(); }
+    assert(
+      summary.includes("src/routes/users.js") && summary.includes("no-email-in-logs"),
+      "summary lacks the outside-diff violation",
+    );
+  } finally {
+    await gh.close();
+  }
 });
 
 await criterion("C18", "fork PR: no comments, job summary, 403 SARIF is a warning only on forks", async () => {
   const { dir, sha, prFiles } = prSetup();
   const gh = await startFakeGitHub({ prFiles, sarifStatus: 403 });
   try {
-    const fork = await runAction({ workspace: dir, eventName: "pull_request", event: pullRequestEvent({ sha, fork: true }), apiUrl: gh.url });
+    const fork = await runAction({
+      workspace: dir,
+      eventName: "pull_request",
+      event: pullRequestEvent({ sha, fork: true }),
+      apiUrl: gh.url,
+    });
     eq(fork.code, 1, "fork exit code");
     eq(posts(gh, /\/(pulls\/1\/reviews|issues\/1\/comments)$/).length, 0, "comments on fork PR");
     assert(fork.summary.includes("admin-guard"), "job summary lacks the result table");
-    const own = await runAction({ workspace: dir, eventName: "pull_request", event: pullRequestEvent({ sha }), apiUrl: gh.url });
-    assert(own.code !== 0 && /403/.test(own.stdout + own.stderr), "403 on a non-fork PR must fail with the status in the log");
-  } finally { await gh.close(); }
+    const own = await runAction({
+      workspace: dir,
+      eventName: "pull_request",
+      event: pullRequestEvent({ sha }),
+      apiUrl: gh.url,
+    });
+    assert(
+      own.code !== 0 && /403/.test(own.stdout + own.stderr),
+      "403 on a non-fork PR must fail with the status in the log",
+    );
+  } finally {
+    await gh.close();
+  }
 });
 
 await criterion("C19", "a clean PR passes and says so", async () => {
@@ -309,27 +437,51 @@ await criterion("C19", "a clean PR passes and says so", async () => {
   writeFileSync(join(dir, "NOTES.md"), "notes\n");
   commitAll(dir, "notes");
   const sha = git(dir, ["rev-parse", "HEAD"]).trim();
-  const gh = await startFakeGitHub({ prFiles: [{ filename: "NOTES.md", status: "added", patch: "@@ -0,0 +1 @@\n+notes" }] });
+  const gh = await startFakeGitHub({
+    prFiles: [{ filename: "NOTES.md", status: "added", patch: "@@ -0,0 +1 @@\n+notes" }],
+  });
   try {
-    const r = await runAction({ workspace: dir, eventName: "pull_request", event: pullRequestEvent({ sha }), apiUrl: gh.url });
+    const r = await runAction({
+      workspace: dir,
+      eventName: "pull_request",
+      event: pullRequestEvent({ sha }),
+      apiUrl: gh.url,
+    });
     eq(r.code, 0, `exit code (stderr: ${r.stderr.slice(0, 500)})`);
     assert((posts(gh, /\/issues\/1\/comments$/)[0]?.body.body ?? "").includes("All invariants hold."), "summary text");
-  } finally { await gh.close(); }
+  } finally {
+    await gh.close();
+  }
 });
 
 if (LIVE) {
   await criterion("C20", "live PR on Volkiaa/invariant-sandbox", async () => {
     const SANDBOX = "Volkiaa/invariant-sandbox";
     const head = sh("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT }).stdout.trim();
-    assert(sh("git", ["branch", "-r", "--contains", head], { cwd: REPO_ROOT }).stdout.includes("origin/"), "HEAD must be pushed so the sandbox can use the Action at this commit");
-    if (sh("gh", ["repo", "view", SANDBOX]).code !== 0) assert(sh("gh", ["repo", "create", SANDBOX, "--public"]).code === 0, "cannot create sandbox repo");
+    assert(
+      sh("git", ["branch", "-r", "--contains", head], { cwd: REPO_ROOT }).stdout.includes("origin/"),
+      "HEAD must be pushed so the sandbox can use the Action at this commit",
+    );
+    if (sh("gh", ["repo", "view", SANDBOX]).code !== 0)
+      assert(sh("gh", ["repo", "create", SANDBOX, "--public"]).code === 0, "cannot create sandbox repo");
     const dir = baselined("express-app");
     const wf = join(dir, ".github/workflows");
     sh("mkdir", ["-p", wf]);
-    writeFileSync(join(wf, "invariant.yml"), [
-      "name: invariant", "on: [pull_request]", "permissions: { contents: read, pull-requests: write, security-events: write }",
-      "jobs:", "  check:", "    runs-on: ubuntu-latest", "    steps:", "      - uses: actions/checkout@v4", `      - uses: Volkiaa/invariant@${head}`, "",
-    ].join("\n"));
+    writeFileSync(
+      join(wf, "invariant.yml"),
+      [
+        "name: invariant",
+        "on: [pull_request]",
+        "permissions: { contents: read, pull-requests: write, security-events: write }",
+        "jobs:",
+        "  check:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        `      - uses: Volkiaa/invariant@${head}`,
+        "",
+      ].join("\n"),
+    );
     commitAll(dir, "sandbox base");
     git(dir, ["remote", "add", "origin", `https://github.com/${SANDBOX}.git`]);
     sh("gh", ["auth", "setup-git"]);
@@ -339,20 +491,38 @@ if (LIVE) {
     addUnguardedRoute(dir);
     commitAll(dir, "add secrets route");
     git(dir, ["push", "-q", "origin", branch]);
-    const pr = sh("gh", ["pr", "create", "-R", SANDBOX, "--head", branch, "--title", `live ${branch}`, "--body", "acceptance C20"]);
+    const pr = sh("gh", [
+      "pr",
+      "create",
+      "-R",
+      SANDBOX,
+      "--head",
+      branch,
+      "--title",
+      `live ${branch}`,
+      "--body",
+      "acceptance C20",
+    ]);
     assert(pr.code === 0, pr.stderr);
     const number = pr.stdout.trim().split("/").pop();
     let run;
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 10_000));
-      run = JSON.parse(sh("gh", ["run", "list", "-R", SANDBOX, "--branch", branch, "--json", "status,conclusion", "-L", "1"]).stdout)[0];
+      run = JSON.parse(
+        sh("gh", ["run", "list", "-R", SANDBOX, "--branch", branch, "--json", "status,conclusion", "-L", "1"]).stdout,
+      )[0];
       if (run?.status === "completed") break;
     }
     eq(run?.conclusion, "failure", "workflow conclusion");
     const comments = JSON.parse(sh("gh", ["api", `repos/${SANDBOX}/pulls/${number}/comments`]).stdout);
     eq(comments.length, 1, "review comments");
-    const alerts = JSON.parse(sh("gh", ["api", `repos/${SANDBOX}/code-scanning/alerts?ref=refs/pull/${number}/merge&state=open`]).stdout);
-    assert(alerts.some((a) => a.rule.id === "admin-guard"), "no open admin-guard alert");
+    const alerts = JSON.parse(
+      sh("gh", ["api", `repos/${SANDBOX}/code-scanning/alerts?ref=refs/pull/${number}/merge&state=open`]).stdout,
+    );
+    assert(
+      alerts.some((a) => a.rule.id === "admin-guard"),
+      "no open admin-guard alert",
+    );
     sh("gh", ["pr", "close", number, "-R", SANDBOX, "--delete-branch"]);
   });
 } else {
@@ -367,13 +537,32 @@ await criterion("C21", "lint, typecheck, test, CI workflow and a current dist/",
   eq(sh("pnpm", ["build"], { cwd: REPO_ROOT }).code, 0, "pnpm build");
   eq(sh("git", ["diff", "--exit-code", "--", "dist/"], { cwd: REPO_ROOT }).code, 0, "dist/ is not current");
   const wfDir = join(REPO_ROOT, ".github/workflows");
-  const ci = existsSync(wfDir) ? readdirSync(wfDir).map((f) => readFileSync(join(wfDir, f), "utf8")).join("\n") : "";
-  for (const s of ["pull_request", "pnpm lint", "pnpm typecheck", "pnpm test"]) assert(ci.includes(s), `CI workflow lacks ${s}`);
+  const ci = existsSync(wfDir)
+    ? readdirSync(wfDir)
+        .map((f) => readFileSync(join(wfDir, f), "utf8"))
+        .join("\n")
+    : "";
+  for (const s of ["pull_request", "pnpm lint", "pnpm typecheck", "pnpm test"])
+    assert(ci.includes(s), `CI workflow lacks ${s}`);
 });
 
 await criterion("C22", "README documents M1", () => {
   const readme = existsSync(join(REPO_ROOT, "README.md")) ? readFileSync(join(REPO_ROOT, "README.md"), "utf8") : "";
-  for (const s of ["invariant init", "invariant check", "invariant status", "invariant compile", "--update-baseline", "guard:", "flow:", "order:", "forbidden:", "http-response", "error-report", "security-events: write", "pull-requests: write"]) {
+  for (const s of [
+    "invariant init",
+    "invariant check",
+    "invariant status",
+    "invariant compile",
+    "--update-baseline",
+    "guard:",
+    "flow:",
+    "order:",
+    "forbidden:",
+    "http-response",
+    "error-report",
+    "security-events: write",
+    "pull-requests: write",
+  ]) {
     assert(readme.includes(s), `README lacks "${s}"`);
   }
 });

@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { REPO_ROOT } from "../test/harness/fixtures.mjs";
 
-export * from "../test/harness/fixtures.mjs";
 export { startFakeGitHub } from "../test/harness/fake-github.mjs";
-export { startFakeLlm, recordedCandidates } from "../test/harness/fake-llm.mjs";
+export { recordedCandidates, startFakeLlm } from "../test/harness/fake-llm.mjs";
+export * from "../test/harness/fixtures.mjs";
 
 export const CLI = join(REPO_ROOT, "dist", "cli.js");
 export const ACTION = join(REPO_ROOT, "dist", "action.js");
@@ -23,7 +23,12 @@ export async function criterion(id, title, fn) {
     console.log(`PASS ${id} ${title}`);
   } catch (err) {
     results.push({ id, ok: false });
-    console.log(`FAIL ${id} ${title}\n     ${String(err?.stack ?? err).split("\n").slice(0, 4).join("\n     ")}`);
+    console.log(
+      `FAIL ${id} ${title}\n     ${String(err?.stack ?? err)
+        .split("\n")
+        .slice(0, 4)
+        .join("\n     ")}`,
+    );
   }
 }
 
@@ -33,7 +38,9 @@ export function skip(id, title, reason) {
 
 export function finish() {
   const failed = results.filter((r) => !r.ok).map((r) => r.id);
-  console.log(`\n${results.length - failed.length}/${results.length} passed${failed.length ? `; failed: ${failed.join(", ")}` : ""}`);
+  console.log(
+    `\n${results.length - failed.length}/${results.length} passed${failed.length ? `; failed: ${failed.join(", ")}` : ""}`,
+  );
   process.exit(failed.length ? 1 : 0);
 }
 
@@ -50,9 +57,18 @@ export function eq(actual, expected, message) {
 /** Run the built CLI synchronously. Returns {code, stdout, stderr, json}. */
 export function cli(cwd, args, env = {}) {
   assert(existsSync(CLI), `${CLI} does not exist (run pnpm build)`);
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, ...env }, timeout: 300_000 });
+  const r = spawnSync(process.execPath, [CLI, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+    timeout: 300_000,
+  });
   let json;
-  try { json = JSON.parse(r.stdout); } catch { json = undefined; }
+  try {
+    json = JSON.parse(r.stdout);
+  } catch {
+    json = undefined;
+  }
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
 }
 
@@ -67,11 +83,19 @@ export function runNode(script, args, cwd, env) {
     const child = spawn(process.execPath, [script, ...args], { cwd, env: { ...process.env, ...env } });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (d) => { stdout += d; });
-    child.stderr.on("data", (d) => { stderr += d; });
+    child.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+    });
     child.on("close", (code) => {
       let json;
-      try { json = JSON.parse(stdout); } catch { json = undefined; }
+      try {
+        json = JSON.parse(stdout);
+      } catch {
+        json = undefined;
+      }
       resolve({ code, stdout, stderr, json });
     });
   });
@@ -85,19 +109,36 @@ export async function runAction({ workspace, eventName, event, apiUrl, inputs = 
   const summaryPath = join(dir, "summary.md");
   writeFileSync(eventPath, JSON.stringify(event));
   writeFileSync(summaryPath, "");
-  const inputEnv = Object.fromEntries(Object.entries({ "github-token": "fake-token", ...inputs }).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, v]));
+  const inputEnv = Object.fromEntries(
+    Object.entries({ "github-token": "fake-token", ...inputs }).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, v]),
+  );
   const r = await runNode(ACTION, [], workspace, {
-    GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath, GITHUB_REPOSITORY: "acme/app",
-    GITHUB_SHA: event.pull_request?.head?.sha ?? "a".repeat(40), GITHUB_REF: event.pull_request ? `refs/pull/${event.pull_request.number}/merge` : "refs/heads/main",
-    GITHUB_API_URL: apiUrl, GITHUB_WORKSPACE: workspace, GITHUB_STEP_SUMMARY: summaryPath, RUNNER_TEMP: dir, ...inputEnv, ...env,
+    GITHUB_ACTIONS: "true",
+    GITHUB_EVENT_NAME: eventName,
+    GITHUB_EVENT_PATH: eventPath,
+    GITHUB_REPOSITORY: "acme/app",
+    GITHUB_SHA: event.pull_request?.head?.sha ?? "a".repeat(40),
+    GITHUB_REF: event.pull_request ? `refs/pull/${event.pull_request.number}/merge` : "refs/heads/main",
+    GITHUB_API_URL: apiUrl,
+    GITHUB_WORKSPACE: workspace,
+    GITHUB_STEP_SUMMARY: summaryPath,
+    RUNNER_TEMP: dir,
+    ...inputEnv,
+    ...env,
   });
   return { ...r, summary: readFileSync(summaryPath, "utf8") };
 }
 
 export function pullRequestEvent({ sha, fork = false }) {
   return {
-    action: "synchronize", number: 1, repository: { full_name: "acme/app", name: "app", owner: { login: "acme" } },
-    pull_request: { number: 1, head: { sha, ref: "feature", repo: { full_name: fork ? "mallory/app" : "acme/app" } }, base: { ref: "main", repo: { full_name: "acme/app" } } },
+    action: "synchronize",
+    number: 1,
+    repository: { full_name: "acme/app", name: "app", owner: { login: "acme" } },
+    pull_request: {
+      number: 1,
+      head: { sha, ref: "feature", repo: { full_name: fork ? "mallory/app" : "acme/app" } },
+      base: { ref: "main", repo: { full_name: "acme/app" } },
+    },
   };
 }
 

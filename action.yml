@@ -1,0 +1,15 @@
+name: Invariant
+description: Enforce your repository's security invariants on every pull request, or mine new ones on a schedule.
+branding: { icon: shield, color: blue }
+inputs:
+  mode:
+    description: "check (default) or mine"
+    required: false
+    default: check
+  github-token:
+    description: Token for the GitHub API
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: dist/action.js

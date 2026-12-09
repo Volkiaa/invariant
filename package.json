@@ -1,0 +1,50 @@
+{
+  "name": "invariant-cli",
+  "version": "0.0.0",
+  "description": "Mine your repository's security invariants, enforce them on every pull request, and give them to your coding agents.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Volkiaa/invariant.git"
+  },
+  "type": "module",
+  "bin": {
+    "invariant": "dist/cli.js"
+  },
+  "files": [
+    "dist/cli.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "lint": "biome check .",
+    "fix": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "pnpm lint && pnpm typecheck && pnpm test",
+    "acceptance": "pnpm build && node acceptance/m1-enforce.mjs && node acceptance/m2-mine.mjs && node acceptance/m3-agent-context.mjs"
+  },
+  "dependencies": {
+    "@actions/core": "3.0.1",
+    "@actions/github": "9.1.1",
+    "@anthropic-ai/sdk": "1.18.0",
+    "@inquirer/prompts": "9.0.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "commander": "15.1.0",
+    "openai": "7.71.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@12.9.0"
+}
