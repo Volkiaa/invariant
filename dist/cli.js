@@ -30804,13 +30804,173 @@ async function runMcpCommand(_root) {
   throw notImplemented("mcp");
 }
 
+// src/baseline/index.ts
+function compareText(a, b) {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+// src/extractors/common.ts
+async function extract(_root, _exclude) {
+  throw notImplemented("extractors.common");
+}
+
+// src/extractors/detect.ts
+import { existsSync as existsSync3, readdirSync as readdirSync2, readFileSync as readFileSync4 } from "node:fs";
+import { join as join3 } from "node:path";
+var NPM_FRAMEWORKS = { express: "express", fastify: "fastify", next: "nextjs" };
+var PYTHON_FRAMEWORKS = { django: "django", fastapi: "fastapi" };
+function detectFrameworks(root) {
+  const found = /* @__PURE__ */ new Set([...detectNode(root), ...detectPython(root)]);
+  return FRAMEWORKS.filter((framework) => found.has(framework));
+}
+function detectNode(root) {
+  const path2 = join3(root, "package.json");
+  if (!existsSync3(path2)) return [];
+  const pkg = readPackageJson(path2);
+  const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
+  return names.flatMap((name) => NPM_FRAMEWORKS[name] ?? []);
+}
+function readPackageJson(path2) {
+  try {
+    return JSON.parse(readFileSync4(path2, "utf8"));
+  } catch (err) {
+    throw new InvariantError(`package.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+function detectPython(root) {
+  const files = readdirSync2(root).filter((name) => /^requirements.*\.txt$/.test(name));
+  if (existsSync3(join3(root, "pyproject.toml"))) files.push("pyproject.toml");
+  const text = files.map((name) => dependencyText(join3(root, name))).join("\n");
+  return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
+}
+function dependencyText(path2) {
+  return readFileSync4(path2, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n").toLowerCase();
+}
+function mentions(text, packageName) {
+  return new RegExp(`(^|[^\\w.-])${packageName}(?![\\w.-])`).test(text);
+}
+
+// src/extractors/django.ts
+async function extract2(_root, _exclude) {
+  throw notImplemented("extractors.django");
+}
+
+// src/extractors/express.ts
+async function extract3(_root, _exclude) {
+  throw notImplemented("extractors.express");
+}
+
+// src/extractors/fastapi.ts
+async function extract4(_root, _exclude) {
+  throw notImplemented("extractors.fastapi");
+}
+
+// src/extractors/fastify.ts
+async function extract5(_root, _exclude) {
+  throw notImplemented("extractors.fastify");
+}
+
+// src/extractors/nextjs.ts
+async function extract6(_root, _exclude) {
+  throw notImplemented("extractors.nextjs");
+}
+
+// src/facts/index.ts
+var MAX_SNIPPET_LINES = 20;
+var EXTRACTORS = {
+  express: extract3,
+  fastify: extract5,
+  nextjs: extract6,
+  django: extract2,
+  fastapi: extract4
+};
+async function buildFactIndex(root) {
+  const { config: config2 } = loadProject(root);
+  const frameworks = detectFrameworks(root);
+  const partials = await Promise.all([
+    ...frameworks.map((framework) => EXTRACTORS[framework](root, config2.exclude)),
+    extract(root, config2.exclude)
+  ]);
+  return mergeFactIndexes(frameworks, partials);
+}
+function mergeFactIndexes(frameworks, partials) {
+  const handlers = sortByFileThenLine(
+    partials.flatMap((partial2) => partial2.handlers ?? []).map((handler) => ({
+      ...handler,
+      snippet: cutSnippet(handler.snippet)
+    }))
+  );
+  const sinks = sortByFileThenLine(
+    partials.flatMap((partial2) => partial2.sinks ?? []).map((sink) => ({ ...sink, snippet: cutSnippet(sink.snippet) }))
+  );
+  const models = sortByFileThenLine(partials.flatMap((partial2) => partial2.models ?? []));
+  const calls = mergeCalls(partials.flatMap((partial2) => partial2.calls ?? []));
+  return { version: 1, frameworks, handlers, sinks, models, calls };
+}
+function formatFactIndex(index) {
+  const lines = [
+    `Frameworks: ${index.frameworks.length === 0 ? "none" : index.frameworks.join(", ")}`,
+    `Handlers: ${index.handlers.length}`,
+    ...index.handlers.map(handlerLine),
+    `Sinks: ${index.sinks.length}`,
+    ...index.sinks.map(sinkLine),
+    `Models: ${index.models.length}`,
+    `Calls: ${index.calls.length}`
+  ];
+  return `${lines.join("\n")}
+`;
+}
+function handlerLine(handler) {
+  const guards = handler.guards.length === 0 ? "" : ` guards: ${handler.guards.join(", ")}`;
+  return `  ${handler.file}:${handler.line} ${handler.method} ${handler.route ?? "-"}${guards}`;
+}
+function sinkLine(sink) {
+  const fields = sink.fields.length === 0 ? "" : ` fields: ${sink.fields.join(", ")}`;
+  return `  ${sink.file}:${sink.line} ${sink.catalog} ${sink.callee}${fields}`;
+}
+function cutSnippet(snippet) {
+  const lines = snippet.split("\n");
+  return lines.length <= MAX_SNIPPET_LINES ? snippet : lines.slice(0, MAX_SNIPPET_LINES).join("\n");
+}
+function sortByFileThenLine(facts) {
+  const unique = /* @__PURE__ */ new Map();
+  for (const fact of facts) {
+    const key = JSON.stringify(fact);
+    if (!unique.has(key)) unique.set(key, fact);
+  }
+  return [...unique.values()].sort((a, b) => compareText(a.file, b.file) || a.line - b.line);
+}
+function mergeCalls(calls) {
+  const byCallee = /* @__PURE__ */ new Map();
+  for (const call of calls) {
+    const entry = byCallee.get(call.callee) ?? { count: 0, files: /* @__PURE__ */ new Set() };
+    entry.count += call.count;
+    for (const file2 of call.files) entry.files.add(file2);
+    byCallee.set(call.callee, entry);
+  }
+  return [...byCallee.entries()].map(([callee, entry]) => ({ callee, count: entry.count, files: [...entry.files].sort(compareText) })).sort((a, b) => compareText(a.callee, b.callee));
+}
+
+// src/cli/output.ts
+function printJson(value) {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}
+`);
+}
+
 // src/cli/commands/mine.ts
 function registerMine(program2) {
   program2.command("mine").description("Propose candidate invariants from the code").option("--json", "print the report as JSON").option("--facts", "print the fact index and call no LLM").option("--dry-run", "print the LLM request payload and send nothing").action(async (opts) => {
     process.exitCode = await runMineCommand(process.cwd(), opts);
   });
 }
-async function runMineCommand(_root, _opts) {
+async function runMineCommand(root, opts) {
+  if (opts.facts) {
+    const facts = await buildFactIndex(root);
+    if (opts.json) printJson(facts);
+    else process.stdout.write(formatFactIndex(facts));
+    return 0;
+  }
   throw notImplemented("mine");
 }
 
