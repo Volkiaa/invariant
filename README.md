@@ -74,6 +74,45 @@ Prints one line per invariant with its severity, its status, its support (`holdi
 
 Prints the two Opengrep rules of one invariant, the target rule and the violation rule, as one YAML document. Use it to run the rules with Opengrep yourself or to read what an invariant compiles to. An unknown id exits `2`.
 
+### `invariant mine`
+
+Reads the repository with the deterministic extractors and asks the configured LLM for candidate invariants. It measures every candidate with the same compiler and scanner as `check`, and writes the survivors to `.invariant/candidates/<id>.yml`. `init` puts `.invariant/candidates/` in `.gitignore`, so a candidate becomes part of the repository only when `review` accepts it.
+
+```sh
+invariant mine
+invariant mine --json
+invariant mine --facts
+invariant mine --facts --json
+invariant mine --dry-run
+```
+
+| Flag | Effect |
+|---|---|
+| `--json` | Print the report as JSON instead of text. |
+| `--facts` | Print the fact index and call no LLM. It needs no API key. |
+| `--dry-run` | Print the complete request payload as JSON and send no request. It needs no API key. |
+
+The text output lists the prompt version, each candidate with its kind, its support (`holding/targets`) and its outliers, each dropped candidate with its reason, and the counts of skipped candidates. `--json` prints `prompt_version`, the `candidates` with `id`, `kind`, `targets`, `holding` and `outliers` (`file`, `line`), the `dropped` entries with `id`, `reason` and `detail`, and `skipped_rejected` and `skipped_existing`.
+
+`--facts --json` prints the fact index: `version`, `frameworks`, `handlers` (with `framework`, `file`, `line`, `method`, `route`, `guards`, `calls` and `snippet`), `sinks` (with `catalog`, `file`, `line`, `callee`, `fields` and `snippet`), `models` and `calls` (with `callee`, `count` and `files`). It is sorted by file, then line.
+
+`mine` exits `2` on an error, for example an empty `llm.api_key_env` variable (the message names the variable and prints no secret), a response that is still invalid after the one retry, or a failure of the provider.
+
+### `invariant review`
+
+Confirms or rejects the candidates in `.invariant/candidates/`.
+
+```sh
+invariant review                 # ask about each candidate, in a terminal
+invariant review --accept admin-guard
+invariant review --accept-all
+invariant review --reject no-dangerous-call
+```
+
+`--accept <id>` moves the candidate to `.invariant/invariants/<id>.yml` with `severity: block` and adds its current violations to `.invariant/baseline.json`, as `check --update-baseline` does, so a later `check` passes on existing code. `--accept-all` accepts every candidate. `--reject <id>` deletes the candidate and appends the rejection to `.invariant/rejected.yml`; on an existing invariant it also deletes the invariant file and its baseline entries. A later `mine` writes no candidate whose id or shape matches a rejection. The flags are exclusive, and two of them exit `2`.
+
+Without a flag, `review` shows each candidate: its description, its YAML, its support and its outliers with a 3-line snippet. It then asks accept, edit, reject or skip. `edit` opens `$EDITOR` and validates the file again. Without a terminal it exits `2` and names the flags to use.
+
 ## Invariant files
 
 An invariant is one file in `.invariant/invariants/`, named `<id>.yml`. Every file has the same fields, and exactly one params block whose key is the kind.
@@ -157,6 +196,52 @@ forbidden: { call: child_process.exec }
 | `analytics` | `analytics.track`, `posthog.capture`, `mixpanel.track` | `analytics.track`, `posthog.capture` |
 | `error-report` | `Sentry.captureException`, `Sentry.captureMessage`, `Sentry.setUser`, `Sentry.setContext` | `sentry_sdk.capture_exception`, `sentry_sdk.capture_message`, `sentry_sdk.set_user`, `sentry_sdk.set_context` |
 
+## Configuration
+
+`.invariant/config.yml` is written by `init` and read by every command, `mine` included:
+
+```yaml
+version: 1
+exclude: ["node_modules/**", "dist/**", "build/**", ".venv/**", "venv/**", ".next/**"]
+llm: { provider: anthropic, model: claude-sonnet-5-5, api_key_env: ANTHROPIC_API_KEY }
+mining: { min_support: 0.8 }
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Required. `1`. |
+| `exclude` | Required. Globs, relative to the repository root, that no invariant and no extractor reads. |
+| `llm.provider` | Required. `anthropic` or `openai-compatible`. |
+| `llm.model` | Required. The model id that the provider serves. |
+| `llm.api_key_env` | Required. The name of the environment variable that holds the API key. The key never comes from the config file or a flag. |
+| `llm.base_url` | Required for `openai-compatible`, optional for `anthropic`. An `http` or `https` URL, for example a proxy or a local server. |
+| `mining.min_support` | Default `0.8`. A number from `0` to `1`. A candidate is dropped as `low-support` when its `holding/targets` is below it. |
+
+An OpenAI-compatible endpoint, for example:
+
+```yaml
+llm: { provider: openai-compatible, model: gpt-test, api_key_env: OPENAI_API_KEY, base_url: "http://127.0.0.1:8080/v1" }
+mining: { min_support: 0.5 }
+```
+
+## Mining
+
+`mine` turns the code into a fact index, asks the LLM for candidates, and measures each candidate with Opengrep, so the support and the outliers never come from the LLM. The pipeline is: facts, redact, LLM, candidate validation, compile and scan, drop, write `.invariant/candidates/<id>.yml`.
+
+A candidate is dropped with a reason: `invalid` when it does not match the invariant schema, `stale` when its scope matches zero targets, and `low-support` when `holding/targets` is below `mining.min_support` (`0.8` by default). Candidates whose id or shape is in `.invariant/rejected.yml`, or that already exist as an invariant, are skipped and counted. `--dry-run` prints the request instead of sending it.
+
+### What the LLM receives
+
+The request has a system prompt with the response schema, the four kinds, the sink catalog and the rule that every name must appear in the fact index. The user message is the redacted fact index as JSON: for each handler and each sink, the file, the line, the route or the request fields, the guards or calls, and a snippet of the fact's own lines. A snippet is at most 20 lines. The miner never sends a whole file. The payload sets temperature `0`; the Anthropic adapter omits sampling parameters, which the pinned SDK rejects.
+
+Before the payload leaves the machine, secrets become typed placeholders: AWS access keys, GitHub tokens, private key blocks, JWTs, Slack tokens, and the string literals of `password=`, `secret=` and `token=` assignments. An AWS key in a route, for example, appears as `[REDACTED:aws-access-key]`. Read the payload with `invariant mine --dry-run` before the first real run.
+
+When the response is not valid, the miner retries once with the invalid response and the validation error, and a second invalid response exits `2` with the error and the raw response on stderr.
+
+**Run `invariant mine` only on repositories you trust.** The repository's own `.invariant/config.yml` chooses the LLM server that receives the fact index and the environment variable that holds your API key, so a hostile config can send your key to a server of its choosing (issue #69). Read the file before the first run.
+
+The Action can mine on a schedule and open a pull request with the candidates, see [GitHub Action](#github-action).
+
 ## Baseline workflow
 
 An invariant that you adopt today usually fails on code that already exists. Put those violations in the baseline, so only new code must comply.
@@ -176,7 +261,9 @@ A **resolved entry** is a baseline entry whose violation is gone. `check` prints
 
 ## GitHub Action
 
-The Action runs `invariant check` on every pull request. It posts one review with an inline comment for each new violation that the diff adds, and it creates or updates one summary comment with the result table, the new violations outside the diff and the stale invariants. It uploads the violations to code scanning as SARIF, writes the job summary and fails the job when `check` fails.
+### Check mode
+
+The default mode runs `invariant check` on every pull request. It posts one review with an inline comment for each new violation that the diff adds, and it creates or updates one summary comment with the result table, the new violations outside the diff and the stale invariants. It uploads the violations to code scanning as SARIF, writes the job summary and fails the job when `check` fails.
 
 A pull request from a fork gets no review and no comment; the result goes to the job summary only.
 
@@ -198,12 +285,43 @@ jobs:
           github-token: ${{ github.token }}
 ```
 
+### Scheduled mining
+
+`mode: mine` runs on a schedule. It mines the default branch and opens one pull request with the candidates.
+
+```yaml
+name: Invariant mining
+on:
+  schedule: [{ cron: "0 6 * * 1" }]
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  mine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Volkiaa/invariant@main
+        with:
+          mode: mine
+          github-token: ${{ github.token }}
+          llm-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+The job writes `.invariant/invariants/<id>.yml` with `severity: block` for each candidate and updates `.invariant/baseline.json` with its outliers, on the branch `invariant/mine-<yyyymmdd>`. It opens one pull request titled `Invariant: <n> new candidates`, whose body lists each candidate with its kind, its support as `holding/targets` and its outliers, and how to reject one. Merging the pull request confirms the candidates. To reject one, check out the branch, run `invariant review --reject <id>` and push, which records the rejection in `.invariant/rejected.yml`.
+
+When there is nothing new, the job creates no branch and no pull request and exits `0`. When a pull request with a head branch that starts with `invariant/mine-` in this repository is already open, the job skips the run and says so in the job summary. When the default branch moved after the checkout, the run fails instead of committing on a stale base. The job needs `.invariant/config.yml` in the repository, a key for the provider it names, `contents: write` to create the branch and the commit, and `pull-requests: write` to open the pull request.
+
+### Inputs and permissions
+
 | Input | Default | Meaning |
 |---|---|---|
-| `mode` | `check` | Run the full check and report the result. |
+| `mode` | `check` | `check` reports the result on a pull request; `mine` proposes candidates and opens a pull request. |
 | `github-token` | `${{ github.token }}` | Token for the GitHub API. |
+| `llm-api-key` | none | The API key for the provider that `mine` uses. The Action puts it into the environment variable named by `llm.api_key_env`. Required for `mode: mine`. |
 
-The permissions are required: `contents: read` to read the repository, `pull-requests: write` for the review and the summary comment, and `security-events: write` for the SARIF upload. Without them the job fails.
+Check mode needs `contents: read` to read the repository, `pull-requests: write` for the review and the summary comment, and `security-events: write` for the SARIF upload. Mining needs `contents: write` and `pull-requests: write`. Without the permissions the job fails. A mined key is masked in the log.
 
 ## Development
 
