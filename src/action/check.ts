@@ -15,6 +15,7 @@ import {
   SUMMARY_MARKER,
   summaryBody,
 } from "./comments";
+import { env, repository } from "./env";
 import { GitHubError, type Octokit, request } from "./github";
 import { addedLines } from "./patch";
 
@@ -194,16 +195,4 @@ function pullRequestPayload(): PullRequestPayload {
     throw new InvariantError("GITHUB_EVENT_PATH does not hold a pull_request event");
   }
   return { number: event.number, pull_request: event.pull_request };
-}
-
-function repository(): [string, string] {
-  const [owner, repo] = env("GITHUB_REPOSITORY").split("/");
-  if (!owner || !repo) throw new InvariantError("GITHUB_REPOSITORY must be owner/repo");
-  return [owner, repo];
-}
-
-function env(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new InvariantError(`${name} is not set`);
-  return value;
 }

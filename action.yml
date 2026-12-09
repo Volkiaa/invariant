@@ -10,6 +10,9 @@ inputs:
     description: Token for the GitHub API
     required: false
     default: ${{ github.token }}
+  llm-api-key:
+    description: API key for the LLM provider that mining uses; it goes into the env var named by llm.api_key_env
+    required: false
 runs:
   using: node24
   main: dist/action.js
