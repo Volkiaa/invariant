@@ -2085,7 +2085,7 @@ var require_YAMLMap = __commonJS({
         } else
           _pair = new Pair.Pair(pair.key, pair.value);
         const prev = findPair(this.items, _pair.key);
-        const sortEntries = this.schema?.sortMapEntries;
+        const sortEntries2 = this.schema?.sortMapEntries;
         if (prev) {
           if (!overwrite)
             throw new Error(`Key ${_pair.key} already set`);
@@ -2093,8 +2093,8 @@ var require_YAMLMap = __commonJS({
             prev.value.value = _pair.value;
           else
             prev.value = _pair.value;
-        } else if (sortEntries) {
-          const i = this.items.findIndex((item) => sortEntries(_pair, item) < 0);
+        } else if (sortEntries2) {
+          const i = this.items.findIndex((item) => sortEntries2(_pair, item) < 0);
           if (i === -1)
             this.items.push(_pair);
           else
@@ -10765,18 +10765,84 @@ function notImplemented(what) {
   return new InvariantError(`${what} is not implemented yet`);
 }
 
-// src/cli/commands/check.ts
-function registerCheck(program2) {
-  program2.command("check").description("Check the invariants against the repository").option("--json", "print the result as JSON").option("--update-baseline <ids...>", "write the current violations of these invariants to the baseline").option("--changed", "scan only the files that differ from HEAD (partial scan)").action(async (opts) => {
-    process.exitCode = await runCheckCommand(process.cwd(), opts);
+// src/baseline/index.ts
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+function normalizeText(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+function fingerprintText(invariantId, file2, normalizedText, n) {
+  const digest = createHash("sha256").update(`${invariantId}\0${file2}\0${normalizedText}\0${n}`).digest("hex");
+  return `sha256:${digest}`;
+}
+function compareText(a, b) {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+function sortEntries(entries) {
+  return [...entries].sort(
+    (a, b) => compareText(a.invariant, b.invariant) || compareText(a.file, b.file) || compareText(a.fingerprint, b.fingerprint)
+  );
+}
+function joinKey(first, second) {
+  return `${first}\0${second}`;
+}
+function fingerprintMatches(invariantId, matches) {
+  const seen = /* @__PURE__ */ new Map();
+  const ordered = [...matches].sort((a, b) => compareText(a.file, b.file) || a.startLine - b.startLine);
+  return ordered.map((match) => {
+    const normalizedText = normalizeText(match.matchedText);
+    const key = joinKey(match.file, normalizedText);
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    return { match, fingerprint: fingerprintText(invariantId, match.file, normalizedText, n) };
   });
 }
-async function runCheckCommand(_root, _opts) {
-  throw notImplemented("check");
+function classify(violations, baseline, scanned) {
+  const baselineKeys = new Set(baseline.entries.map((entry) => joinKey(entry.invariant, entry.fingerprint)));
+  const currentKeys = new Set(violations.map((violation) => joinKey(violation.invariant, violation.fingerprint)));
+  const ids = new Set(scanned.ids);
+  const files = scanned.files ? new Set(scanned.files) : void 0;
+  const result = {
+    new: [],
+    baselined: [],
+    resolved: []
+  };
+  for (const violation of violations) {
+    const baselined = baselineKeys.has(joinKey(violation.invariant, violation.fingerprint));
+    if (baselined) {
+      result.baselined.push({ ...violation, baselined });
+    } else {
+      result.new.push({ ...violation, baselined });
+    }
+  }
+  for (const entry of baseline.entries) {
+    if (!ids.has(entry.invariant)) continue;
+    if (files && !files.has(entry.file)) continue;
+    if (currentKeys.has(joinKey(entry.invariant, entry.fingerprint))) continue;
+    result.resolved.push({ invariant: entry.invariant, file: entry.file, fingerprint: entry.fingerprint });
+  }
+  return result;
 }
-
-// src/cli/commands/compile.ts
-var import_yaml2 = __toESM(require_dist(), 1);
+function updateBaseline(baseline, ids, violations) {
+  const updated = new Set(ids);
+  const kept = baseline.entries.filter((entry) => !updated.has(entry.invariant));
+  const replaced = violations.filter((violation) => updated.has(violation.invariant)).map((violation) => ({
+    invariant: violation.invariant,
+    file: violation.file,
+    line: violation.line,
+    fingerprint: violation.fingerprint
+  }));
+  return { version: baseline.version, entries: sortEntries([...kept, ...replaced]) };
+}
+function writeBaseline(root, baseline) {
+  const directory = join(root, ".invariant");
+  mkdirSync(directory, { recursive: true });
+  const file2 = { version: baseline.version, entries: sortEntries(baseline.entries) };
+  writeFileSync(join(directory, "baseline.json"), `${JSON.stringify(file2, null, 2)}
+`);
+}
 
 // src/compilers/catalog.ts
 var SINK_CATALOG = {
@@ -11253,10 +11319,182 @@ function compileInvariant(invariant) {
   };
 }
 
-// src/schema/index.ts
+// src/engine/index.ts
 var import_yaml = __toESM(require_dist(), 1);
+import { execFile } from "node:child_process";
+import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join as join2, sep } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+var OPENGREP_VERSION = "2.1.0";
+var ASSETS = {
+  "linux-x64": {
+    name: "opengrep_linux_x86",
+    sha256: "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+  },
+  "linux-arm64": {
+    name: "opengrep_linux_aarch64",
+    sha256: "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
+  },
+  "darwin-arm64": {
+    name: "opengrep_osx_arm64",
+    sha256: "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
+  },
+  "darwin-x64": {
+    name: "opengrep_osx_x86",
+    sha256: "4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da"
+  }
+};
+function opengrepAsset(platform, arch) {
+  const asset = ASSETS[`${platform}-${arch}`];
+  if (!asset) throw new InvariantError(`Opengrep ${OPENGREP_VERSION} has no binary for ${platform} ${arch}`);
+  return asset;
+}
+function opengrepCachePath(env) {
+  const cacheHome = env.XDG_CACHE_HOME || join2(env.HOME ?? homedir(), ".cache");
+  return join2(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
+}
+var ensured;
+function ensureOpengrep() {
+  ensured ??= install().catch((error62) => {
+    ensured = void 0;
+    throw error62;
+  });
+  return ensured;
+}
+async function scan(options) {
+  if (options.files?.length === 0) return [];
+  const binary = await ensureOpengrep();
+  const configDir = await mkdtemp(join2(tmpdir(), "invariant-rules-"));
+  try {
+    const configPath = join2(configDir, "rules.yml");
+    await writeFile(configPath, (0, import_yaml.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
+    const args = [
+      "scan",
+      // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
+      "--config",
+      configPath,
+      "--json",
+      "--no-rewrite-rule-ids",
+      "--force-exclude",
+      // The scanned repository must not be able to hide a violation from its own check.
+      "--disable-nosem",
+      "--x-ignore-semgrepignore-files",
+      ...(options.exclude ?? []).flatMap((glob) => ["--exclude", glob]),
+      "--",
+      ...options.files ?? ["."]
+    ];
+    const report = parseReport(await runOpengrep(binary, args, options.root));
+    return await toMatches(report, options.root);
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
+  }
+}
+async function install() {
+  const asset = opengrepAsset(process.platform, process.arch);
+  const path2 = opengrepCachePath(process.env);
+  const cached2 = await sha256Of(path2);
+  if (cached2 === void 0) {
+    await download(asset, path2);
+    return path2;
+  }
+  if (cached2 !== asset.sha256) {
+    throw new InvariantError(`opengrep checksum mismatch for ${path2}: expected ${asset.sha256}, got ${cached2}`);
+  }
+  return path2;
+}
+async function download(asset, path2) {
+  const url2 = `https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${asset.name}`;
+  await mkdir(dirname(path2), { recursive: true });
+  const temporary = `${path2}.${randomUUID()}.tmp`;
+  try {
+    const response = await fetch(url2);
+    if (!response.ok || !response.body) {
+      throw new InvariantError(`could not download ${url2}: HTTP ${response.status} ${response.statusText}`);
+    }
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
+    const actual = await sha256Of(temporary);
+    if (actual !== asset.sha256) {
+      throw new InvariantError(`opengrep checksum mismatch for ${url2}: expected ${asset.sha256}, got ${actual}`);
+    }
+    await chmod(temporary, 493);
+    await rename(temporary, path2);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+async function sha256Of(path2) {
+  const hash2 = createHash2("sha256");
+  try {
+    await pipeline(createReadStream(path2), hash2);
+  } catch (error62) {
+    if (error62.code === "ENOENT") return void 0;
+    throw error62;
+  }
+  return hash2.digest("hex");
+}
+var execFileAsync = promisify(execFile);
+async function runOpengrep(binary, args, root) {
+  try {
+    const { stdout, stderr } = await execFileAsync(binary, args, {
+      cwd: root,
+      maxBuffer: 64 * 1024 * 1024,
+      env: envWithoutEngineConfig()
+    });
+    return { code: 0, stdout, stderr };
+  } catch (error62) {
+    const failure2 = error62;
+    if (typeof failure2.code !== "number") throw new InvariantError(`could not run Opengrep: ${failure2.message}`);
+    return { code: failure2.code, stdout: failure2.stdout ?? "", stderr: failure2.stderr ?? "" };
+  }
+}
+function envWithoutEngineConfig() {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SEMGREP|OPENGREP)_/.test(name)));
+}
+function parseReport(run) {
+  let report;
+  try {
+    report = JSON.parse(run.stdout);
+  } catch {
+    throw new InvariantError(`Opengrep returned unparseable JSON (exit ${run.code}): ${run.stderr || run.stdout}`);
+  }
+  const failures = report.errors.filter((error62) => error62.level === "error").map((error62) => error62.message);
+  if (run.code !== 0 || failures.length > 0) {
+    throw new InvariantError(`Opengrep failed with exit code ${run.code}: ${failures.join("\n") || run.stderr}`);
+  }
+  return report;
+}
+async function toMatches(report, root) {
+  const buffers = /* @__PURE__ */ new Map();
+  const matches = [];
+  for (const result of report.results) {
+    let buffer = buffers.get(result.path);
+    if (buffer === void 0) {
+      buffer = await readFile(join2(root, result.path));
+      buffers.set(result.path, buffer);
+    }
+    matches.push({
+      ruleId: result.check_id,
+      file: result.path.split(sep).join("/"),
+      startLine: result.start.line,
+      endLine: result.end.line,
+      matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8")
+    });
+  }
+  return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// src/schema/index.ts
+var import_yaml2 = __toESM(require_dist(), 1);
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join as join3, resolve } from "node:path";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -31055,16 +31293,16 @@ var rejectedSchema = external_exports.preprocess(
 );
 function loadProject(root) {
   const absRoot = resolve(root);
-  const dir = join(absRoot, ".invariant");
+  const dir = join3(absRoot, ".invariant");
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
     throw new InvariantError(`no .invariant/ directory in ${absRoot}; run invariant init`);
   }
   return {
     root: absRoot,
-    config: loadFile(".invariant/config.yml", join(dir, "config.yml"), configSchema),
-    invariants: loadInvariants(join(dir, "invariants")),
-    baseline: loadJsonFile(".invariant/baseline.json", join(dir, "baseline.json"), baselineSchema),
-    rejected: loadFile(".invariant/rejected.yml", join(dir, "rejected.yml"), rejectedSchema)
+    config: loadFile(".invariant/config.yml", join3(dir, "config.yml"), configSchema),
+    invariants: loadInvariants(join3(dir, "invariants")),
+    baseline: loadJsonFile(".invariant/baseline.json", join3(dir, "baseline.json"), baselineSchema),
+    rejected: loadFile(".invariant/rejected.yml", join3(dir, "rejected.yml"), rejectedSchema)
   };
 }
 function parseInvariant(file2, text) {
@@ -31081,7 +31319,7 @@ function loadInvariants(dir) {
   if (!stat.isDirectory()) throw new InvariantFileError(".invariant/invariants", "(root)", "must be a directory");
   return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.name.endsWith(".yml")).map((entry) => entry.name).sort((a, b) => a.localeCompare(b)).map((name) => {
     const label = `.invariant/invariants/${name}`;
-    return parseInvariant(label, readRequired(label, join(dir, name)));
+    return parseInvariant(label, readRequired(label, join3(dir, name)));
   }).sort(byId);
 }
 function byId(a, b) {
@@ -31110,7 +31348,7 @@ function readRequired(label, path2) {
 function parseYamlFile(label, text, schema) {
   let doc;
   try {
-    doc = (0, import_yaml.parse)(text);
+    doc = (0, import_yaml2.parse)(text);
   } catch (err) {
     throw new InvariantFileError(label, "(root)", messageOf(err));
   }
@@ -31134,7 +31372,163 @@ function fieldOf(issue2) {
   return issue2.path.findLast((segment) => typeof segment === "string") ?? "(root)";
 }
 
+// src/checker/index.ts
+async function runCheck(options) {
+  return checkProject(loadProject(options.root), options);
+}
+async function runStatus(root) {
+  const project = loadProject(root);
+  const result = await checkProject(project, {});
+  const baseline = /* @__PURE__ */ new Map();
+  for (const entry of project.baseline.entries) {
+    const entries = baseline.get(entry.invariant);
+    if (entries) entries.push({ file: entry.file, line: entry.line, fingerprint: entry.fingerprint });
+    else baseline.set(entry.invariant, [{ file: entry.file, line: entry.line, fingerprint: entry.fingerprint }]);
+  }
+  return {
+    invariants: result.invariants.map((invariant) => ({
+      ...invariant,
+      baseline: baseline.get(invariant.id) ?? []
+    }))
+  };
+}
+async function checkProject(project, options) {
+  const invariants = selectInvariants(project.invariants, options);
+  const partial2 = options.files !== void 0;
+  const rules = [];
+  for (const invariant of invariants) {
+    const compiled = compileInvariant(invariant);
+    rules.push(compiled.target, compiled.violation);
+  }
+  const matches = await scan({ rules, root: project.root, files: options.files, exclude: project.config.exclude });
+  const byRule = groupByRule(matches);
+  const unclassified = [];
+  const entries = invariants.map((invariant) => {
+    const targets = byRule.get(targetRuleId(invariant.id))?.length ?? 0;
+    const found = byRule.get(violationRuleId(invariant.id)) ?? [];
+    for (const { match, fingerprint } of fingerprintMatches(invariant.id, found)) {
+      unclassified.push({
+        invariant: invariant.id,
+        file: match.file,
+        line: match.startLine,
+        fingerprint,
+        severity: invariant.severity
+      });
+    }
+    const status = statusOf({ partial: partial2, targets, violations: found.length });
+    return {
+      id: invariant.id,
+      kind: invariant.kind,
+      severity: invariant.severity,
+      status,
+      targets,
+      holding: Math.max(0, targets - found.length),
+      description: invariant.description
+    };
+  });
+  const classified = classify(unclassified, project.baseline, {
+    ids: invariants.map((invariant) => invariant.id),
+    files: options.files
+  });
+  const violations = [...classified.new, ...classified.baselined].sort(
+    (a, b) => compareText(a.invariant, b.invariant) || compareText(a.file, b.file) || a.line - b.line
+  );
+  const blocking = violations.some((violation) => !violation.baselined && violation.severity === "block");
+  const stale = entries.some((invariant) => invariant.status === "stale");
+  return {
+    scan: partial2 ? "partial" : "full",
+    result: blocking || stale ? "fail" : "pass",
+    invariants: entries,
+    violations,
+    resolved_baseline: classified.resolved
+  };
+}
+function statusOf(seen) {
+  if (!seen.partial && seen.targets === 0) return "stale";
+  return seen.violations > 0 ? "violated" : "ok";
+}
+function groupByRule(matches) {
+  const byRule = /* @__PURE__ */ new Map();
+  for (const match of matches) {
+    const group = byRule.get(match.ruleId);
+    if (group) group.push(match);
+    else byRule.set(match.ruleId, [match]);
+  }
+  return byRule;
+}
+function selectInvariants(available, options) {
+  const candidates = options.invariants ?? available;
+  if (options.ids === void 0) return [...candidates].sort(byInvariantId);
+  const known = new Map(candidates.map((invariant) => [invariant.id, invariant]));
+  const selected = [...new Set(options.ids)].map((id) => {
+    const invariant = known.get(id);
+    if (!invariant) throw new InvariantError(`no invariant with id "${id}"`);
+    return invariant;
+  });
+  return selected.sort(byInvariantId);
+}
+function byInvariantId(a, b) {
+  return compareText(a.id, b.id);
+}
+
+// src/cli/output.ts
+function printJson(value) {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}
+`);
+}
+
+// src/cli/commands/check.ts
+function registerCheck(program2) {
+  program2.command("check").description("Check the invariants against the repository").option("--json", "print the result as JSON").option("--update-baseline <ids...>", "write the current violations of these invariants to the baseline").option("--changed", "scan only the files that differ from HEAD (partial scan)").action(async (opts) => {
+    process.exitCode = await runCheckCommand(process.cwd(), opts);
+  });
+}
+async function runCheckCommand(root, opts) {
+  if (opts.updateBaseline) return updateBaselineEntries(root, [...new Set(opts.updateBaseline)]);
+  const result = await runCheck({ root });
+  if (opts.json) printJson(result);
+  else process.stdout.write(formatCheck(result));
+  return result.result === "fail" ? 1 : 0;
+}
+async function updateBaselineEntries(root, ids) {
+  const project = loadProject(root);
+  const result = await runCheck({ root, ids });
+  const updated = updateBaseline(project.baseline, ids, result.violations);
+  writeBaseline(project.root, updated);
+  const counts = /* @__PURE__ */ new Map();
+  for (const entry of updated.entries) counts.set(entry.invariant, (counts.get(entry.invariant) ?? 0) + 1);
+  for (const id of ids) {
+    const count = counts.get(id) ?? 0;
+    process.stdout.write(`${id}: ${count} ${count === 1 ? "entry" : "entries"} written
+`);
+  }
+  return 0;
+}
+function formatCheck(result) {
+  const byInvariant = /* @__PURE__ */ new Map();
+  for (const violation of result.violations) {
+    const group = byInvariant.get(violation.invariant);
+    if (group) group.push(violation);
+    else byInvariant.set(violation.invariant, [violation]);
+  }
+  const lines = result.invariants.flatMap(
+    (invariant) => (byInvariant.get(invariant.id) ?? []).map(
+      (violation) => `${violation.file}:${violation.line} ${violation.invariant} [${violation.severity}] ${invariant.description}`
+    )
+  );
+  lines.push(`Baselined: ${result.violations.filter((violation) => violation.baselined).length}`);
+  const stale = result.invariants.filter((invariant) => invariant.status === "stale").map((invariant) => invariant.id);
+  if (stale.length > 0) lines.push(`Stale: ${stale.join(", ")}`);
+  for (const entry of result.resolved_baseline) {
+    lines.push(`Resolved: ${entry.invariant} ${entry.file} ${entry.fingerprint}`);
+  }
+  lines.push(`Result: ${result.result}`);
+  return `${lines.join("\n")}
+`;
+}
+
 // src/cli/commands/compile.ts
+var import_yaml3 = __toESM(require_dist(), 1);
 function registerCompile(program2) {
   program2.command("compile <id>").description("Print the two Opengrep rules of one invariant").action(async (id) => {
     process.exitCode = await runCompileCommand(process.cwd(), id);
@@ -31145,13 +31539,13 @@ async function runCompileCommand(root, id) {
   const invariant = project.invariants.find((candidate) => candidate.id === id);
   if (!invariant) throw new InvariantError(`unknown invariant ${id}`);
   const { target, violation } = compileInvariant(invariant);
-  process.stdout.write((0, import_yaml2.stringify)({ rules: [target, violation] }, { aliasDuplicateObjects: false }));
+  process.stdout.write((0, import_yaml3.stringify)({ rules: [target, violation] }, { aliasDuplicateObjects: false }));
   return 0;
 }
 
 // src/agents-export/index.ts
-import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
+import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, realpathSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep as sep2 } from "node:path";
 var START_MARKER = "<!-- invariant:start -->";
 var END_MARKER = "<!-- invariant:end -->";
 var HEADING = "## Security invariants";
@@ -31191,7 +31585,7 @@ function exportAgents(root, target) {
   const project = loadProject(root);
   const file2 = targetPath(project.root, target);
   const existing = existsSync(file2) ? readFileSync2(file2, "utf8") : null;
-  writeFileSync(file2, applySection(existing, renderSection(project.invariants), target));
+  writeFileSync2(file2, applySection(existing, renderSection(project.invariants), target));
   return file2;
 }
 function compareIds(a, b) {
@@ -31207,11 +31601,11 @@ function targetPath(root, target) {
   const file2 = resolve2(root, target);
   const outside = (path2, base) => {
     const rel = relative(base, path2);
-    return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+    return rel === "" || rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute(rel);
   };
   if (outside(file2, root)) throw new InvariantError(`--target ${target} must be a file inside ${root}`);
   const realRoot = realpathSync(root);
-  const realParent = realpathSync(dirname(file2));
+  const realParent = realpathSync(dirname2(file2));
   if (realParent !== realRoot && outside(realParent, realRoot)) {
     throw new InvariantError(`--target ${target} must be a file inside ${root}`);
   }
@@ -31234,8 +31628,8 @@ async function runExportAgentsCommand(root, opts) {
 }
 
 // src/cli/commands/init.ts
-import { appendFileSync, existsSync as existsSync2, mkdirSync, readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { appendFileSync, existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join4 } from "node:path";
 var DIR = ".invariant";
 var CANDIDATES_IGNORE = ".invariant/candidates/";
 var CONFIG_YML = `version: 1
@@ -31250,13 +31644,13 @@ function registerInit(program2) {
   });
 }
 async function runInit(root) {
-  const dir = join2(root, DIR);
+  const dir = join4(root, DIR);
   if (existsSync2(dir)) throw new InvariantError(`${DIR}/ already exists in ${root}`);
-  mkdirSync(join2(dir, "invariants"), { recursive: true });
-  writeFileSync2(join2(dir, "config.yml"), CONFIG_YML);
-  writeFileSync2(join2(dir, "baseline.json"), `${JSON.stringify(BASELINE)}
+  mkdirSync2(join4(dir, "invariants"), { recursive: true });
+  writeFileSync3(join4(dir, "config.yml"), CONFIG_YML);
+  writeFileSync3(join4(dir, "baseline.json"), `${JSON.stringify(BASELINE)}
 `);
-  writeFileSync2(join2(dir, "rejected.yml"), "[]\n");
+  writeFileSync3(join4(dir, "rejected.yml"), "[]\n");
   for (const path2 of [`${DIR}/config.yml`, `${DIR}/invariants/`, `${DIR}/baseline.json`, `${DIR}/rejected.yml`]) {
     process.stdout.write(`created ${path2}
 `);
@@ -31266,7 +31660,7 @@ async function runInit(root) {
   return 0;
 }
 function ignoreCandidates(root) {
-  const file2 = join2(root, ".gitignore");
+  const file2 = join4(root, ".gitignore");
   const text = existsSync2(file2) ? readFileSync3(file2, "utf8") : "";
   if (text.split("\n").includes(CANDIDATES_IGNORE)) return false;
   const separator = text === "" || text.endsWith("\n") ? "" : "\n";
@@ -31285,189 +31679,9 @@ async function runMcpCommand(_root) {
   throw notImplemented("mcp");
 }
 
-// src/baseline/index.ts
-function compareText(a, b) {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
-
 // src/extractors/common.ts
 import { readFileSync as readFileSync4 } from "node:fs";
-import { join as join4 } from "node:path";
-
-// src/engine/index.ts
-var import_yaml3 = __toESM(require_dist(), 1);
-import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname as dirname2, join as join3, sep as sep2 } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
-var OPENGREP_VERSION = "2.1.0";
-var ASSETS = {
-  "linux-x64": {
-    name: "opengrep_linux_x86",
-    sha256: "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
-  },
-  "linux-arm64": {
-    name: "opengrep_linux_aarch64",
-    sha256: "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
-  },
-  "darwin-arm64": {
-    name: "opengrep_osx_arm64",
-    sha256: "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
-  },
-  "darwin-x64": {
-    name: "opengrep_osx_x86",
-    sha256: "4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da"
-  }
-};
-function opengrepAsset(platform, arch) {
-  const asset = ASSETS[`${platform}-${arch}`];
-  if (!asset) throw new InvariantError(`Opengrep ${OPENGREP_VERSION} has no binary for ${platform} ${arch}`);
-  return asset;
-}
-function opengrepCachePath(env) {
-  const cacheHome = env.XDG_CACHE_HOME || join3(env.HOME ?? homedir(), ".cache");
-  return join3(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
-}
-var ensured;
-function ensureOpengrep() {
-  ensured ??= install().catch((error62) => {
-    ensured = void 0;
-    throw error62;
-  });
-  return ensured;
-}
-async function scan(options) {
-  if (options.files?.length === 0) return [];
-  const binary = await ensureOpengrep();
-  const configDir = await mkdtemp(join3(tmpdir(), "invariant-rules-"));
-  try {
-    const configPath = join3(configDir, "rules.yml");
-    await writeFile(configPath, (0, import_yaml3.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
-    const args = [
-      "scan",
-      // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
-      "--config",
-      configPath,
-      "--json",
-      "--no-rewrite-rule-ids",
-      "--force-exclude",
-      // The scanned repository must not be able to hide a violation from its own check.
-      "--disable-nosem",
-      "--x-ignore-semgrepignore-files",
-      ...(options.exclude ?? []).flatMap((glob) => ["--exclude", glob]),
-      "--",
-      ...options.files ?? ["."]
-    ];
-    const report = parseReport(await runOpengrep(binary, args, options.root));
-    return await toMatches(report, options.root);
-  } finally {
-    await rm(configDir, { recursive: true, force: true });
-  }
-}
-async function install() {
-  const asset = opengrepAsset(process.platform, process.arch);
-  const path2 = opengrepCachePath(process.env);
-  const cached2 = await sha256Of(path2);
-  if (cached2 === void 0) {
-    await download(asset, path2);
-    return path2;
-  }
-  if (cached2 !== asset.sha256) {
-    throw new InvariantError(`opengrep checksum mismatch for ${path2}: expected ${asset.sha256}, got ${cached2}`);
-  }
-  return path2;
-}
-async function download(asset, path2) {
-  const url2 = `https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${asset.name}`;
-  await mkdir(dirname2(path2), { recursive: true });
-  const temporary = `${path2}.${randomUUID()}.tmp`;
-  try {
-    const response = await fetch(url2);
-    if (!response.ok || !response.body) {
-      throw new InvariantError(`could not download ${url2}: HTTP ${response.status} ${response.statusText}`);
-    }
-    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
-    const actual = await sha256Of(temporary);
-    if (actual !== asset.sha256) {
-      throw new InvariantError(`opengrep checksum mismatch for ${url2}: expected ${asset.sha256}, got ${actual}`);
-    }
-    await chmod(temporary, 493);
-    await rename(temporary, path2);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
-async function sha256Of(path2) {
-  const hash2 = createHash("sha256");
-  try {
-    await pipeline(createReadStream(path2), hash2);
-  } catch (error62) {
-    if (error62.code === "ENOENT") return void 0;
-    throw error62;
-  }
-  return hash2.digest("hex");
-}
-var execFileAsync = promisify(execFile);
-async function runOpengrep(binary, args, root) {
-  try {
-    const { stdout, stderr } = await execFileAsync(binary, args, {
-      cwd: root,
-      maxBuffer: 64 * 1024 * 1024,
-      env: envWithoutEngineConfig()
-    });
-    return { code: 0, stdout, stderr };
-  } catch (error62) {
-    const failure2 = error62;
-    if (typeof failure2.code !== "number") throw new InvariantError(`could not run Opengrep: ${failure2.message}`);
-    return { code: failure2.code, stdout: failure2.stdout ?? "", stderr: failure2.stderr ?? "" };
-  }
-}
-function envWithoutEngineConfig() {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SEMGREP|OPENGREP)_/.test(name)));
-}
-function parseReport(run) {
-  let report;
-  try {
-    report = JSON.parse(run.stdout);
-  } catch {
-    throw new InvariantError(`Opengrep returned unparseable JSON (exit ${run.code}): ${run.stderr || run.stdout}`);
-  }
-  const failures = report.errors.filter((error62) => error62.level === "error").map((error62) => error62.message);
-  if (run.code !== 0 || failures.length > 0) {
-    throw new InvariantError(`Opengrep failed with exit code ${run.code}: ${failures.join("\n") || run.stderr}`);
-  }
-  return report;
-}
-async function toMatches(report, root) {
-  const buffers = /* @__PURE__ */ new Map();
-  const matches = [];
-  for (const result of report.results) {
-    let buffer = buffers.get(result.path);
-    if (buffer === void 0) {
-      buffer = await readFile(join3(root, result.path));
-      buffers.set(result.path, buffer);
-    }
-    matches.push({
-      ruleId: result.check_id,
-      file: result.path.split(sep2).join("/"),
-      startLine: result.start.line,
-      endLine: result.end.line,
-      matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8")
-    });
-  }
-  return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
-}
-function compare(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-// src/extractors/common.ts
+import { join as join5 } from "node:path";
 var ENGINE_LANGUAGES = { js: ["javascript", "typescript"], python: ["python"] };
 var DANGEROUS_CALLEES = /* @__PURE__ */ new Set(["eval", "exec", "os.system", "pickle.loads", "yaml.load", "Function"]);
 var SHELL_TRUE_PATTERN = /shell\s*=\s*True/;
@@ -31521,7 +31735,7 @@ function lineReader(root) {
   return (file2) => {
     let lines = cache.get(file2);
     if (lines === void 0) {
-      lines = readFileSync4(join4(root, file2), "utf8").split("\n");
+      lines = readFileSync4(join5(root, file2), "utf8").split("\n");
       cache.set(file2, lines);
     }
     return lines;
@@ -31565,7 +31779,7 @@ function isDangerousCall(callee, args) {
 
 // src/extractors/detect.ts
 import { existsSync as existsSync3, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "node:fs";
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 var NPM_FRAMEWORKS = { express: "express", fastify: "fastify", next: "nextjs" };
 var PYTHON_FRAMEWORKS = { django: "django", fastapi: "fastapi" };
 function detectFrameworks(root) {
@@ -31573,7 +31787,7 @@ function detectFrameworks(root) {
   return FRAMEWORKS.filter((framework) => found.has(framework));
 }
 function detectNode(root) {
-  const path2 = join5(root, "package.json");
+  const path2 = join6(root, "package.json");
   if (!existsSync3(path2)) return [];
   const pkg = readPackageJson(path2);
   const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
@@ -31588,8 +31802,8 @@ function readPackageJson(path2) {
 }
 function detectPython(root) {
   const files = readdirSync2(root).filter((name) => /^requirements.*\.txt$/.test(name));
-  if (existsSync3(join5(root, "pyproject.toml"))) files.push("pyproject.toml");
-  const text = files.map((name) => dependencyText(join5(root, name))).join("\n");
+  if (existsSync3(join6(root, "pyproject.toml"))) files.push("pyproject.toml");
+  const text = files.map((name) => dependencyText(join6(root, name))).join("\n");
   return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
 }
 function dependencyText(path2) {
@@ -32437,12 +32651,6 @@ function mergeCalls(calls) {
   return [...byCallee.entries()].map(([callee, entry]) => ({ callee, count: entry.count, files: [...entry.files].sort(compareText) })).sort((a, b) => compareText(a.callee, b.callee));
 }
 
-// src/cli/output.ts
-function printJson(value) {
-  process.stdout.write(`${JSON.stringify(value, null, 2)}
-`);
-}
-
 // src/cli/commands/mine.ts
 function registerMine(program2) {
   program2.command("mine").description("Propose candidate invariants from the code").option("--json", "print the report as JSON").option("--facts", "print the fact index and call no LLM").option("--dry-run", "print the LLM request payload and send nothing").action(async (opts) => {
@@ -32475,8 +32683,24 @@ function registerStatus(program2) {
     process.exitCode = await runStatusCommand(process.cwd(), opts);
   });
 }
-async function runStatusCommand(_root, _opts) {
-  throw notImplemented("status");
+async function runStatusCommand(root, opts) {
+  const result = await runStatus(root);
+  if (opts.json) printJson(result);
+  else process.stdout.write(formatStatus(result));
+  return 0;
+}
+function formatStatus(result) {
+  const lines = [];
+  for (const invariant of result.invariants) {
+    lines.push(
+      `${invariant.id} [${invariant.severity}] ${invariant.status} ${invariant.holding}/${invariant.targets} ${invariant.description}`
+    );
+    for (const entry of invariant.baseline) {
+      lines.push(`  baseline ${entry.file}:${entry.line} ${entry.fingerprint}`);
+    }
+  }
+  return lines.length > 0 ? `${lines.join("\n")}
+` : "";
 }
 
 // src/cli/main.ts
