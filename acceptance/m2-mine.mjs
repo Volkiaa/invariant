@@ -346,7 +346,9 @@ await criterion("C12", "scheduled mining opens a PR through the Git Data API", a
 await criterion("C13", "no second mining PR, and no PR without new candidates", async () => {
   await withLlm([recordedCandidates(expectedFor("express-app")).content], async (llm) => {
     const dir = minable("express-app", llm.url);
-    const gh = await startFakeGitHub({ openPulls: [{ number: 3, head: { ref: "invariant/mine-20261201" } }] });
+    const gh = await startFakeGitHub({
+      openPulls: [{ number: 3, head: { ref: "invariant/mine-20261201", repo: { full_name: "acme/app" } } }],
+    });
     try {
       const r = await runAction({
         workspace: dir,

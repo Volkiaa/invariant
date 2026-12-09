@@ -45652,12 +45652,14 @@ function updateBaseline(baseline, ids, violations) {
   }));
   return { version: baseline.version, entries: sortEntries([...kept, ...replaced]) };
 }
+function baselineText(baseline) {
+  return `${JSON.stringify({ version: baseline.version, entries: sortEntries(baseline.entries) }, null, 2)}
+`;
+}
 function writeBaseline(root, baseline) {
   const directory = join(root, ".invariant");
   mkdirSync(directory, { recursive: true });
-  const file2 = { version: baseline.version, entries: sortEntries(baseline.entries) };
-  writeFileSync(join(directory, "baseline.json"), `${JSON.stringify(file2, null, 2)}
-`);
+  writeFileSync(join(directory, "baseline.json"), baselineText(baseline));
 }
 
 // src/changed.ts

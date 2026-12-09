@@ -95,10 +95,14 @@ export function updateBaseline(baseline: Baseline, ids: string[], violations: Un
   return { version: baseline.version, entries: sortEntries([...kept, ...replaced]) };
 }
 
+/** The `.invariant/baseline.json` content: sorted, with 2-space indent and a final newline. */
+export function baselineText(baseline: Baseline): string {
+  return `${JSON.stringify({ version: baseline.version, entries: sortEntries(baseline.entries) }, null, 2)}\n`;
+}
+
 /** Writes `.invariant/baseline.json` sorted, with 2-space indent and a final newline. */
 export function writeBaseline(root: string, baseline: Baseline): void {
   const directory = join(root, ".invariant");
   mkdirSync(directory, { recursive: true });
-  const file = { version: baseline.version, entries: sortEntries(baseline.entries) };
-  writeFileSync(join(directory, "baseline.json"), `${JSON.stringify(file, null, 2)}\n`);
+  writeFileSync(join(directory, "baseline.json"), baselineText(baseline));
 }
