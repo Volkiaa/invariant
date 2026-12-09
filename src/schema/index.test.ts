@@ -202,6 +202,18 @@ const INVALID = [
     field: "sinks",
   },
   {
+    title: "an empty sinks list",
+    file: "no-email-in-logs.yml",
+    text: flowText({ flow: { sources: ["email"], sinks: [] } }),
+    field: "sinks",
+  },
+  {
+    title: "an empty sources list",
+    file: "no-email-in-logs.yml",
+    text: flowText({ flow: { sources: [], sinks: ["stdout"] } }),
+    field: "sources",
+  },
+  {
     title: "two params blocks",
     file: "admin-guard.yml",
     text: guardText({ forbidden: { call: "eval" } }),
