@@ -1,5 +1,9 @@
 import type { Command } from "commander";
-import { notImplemented } from "../../errors";
+import { updateBaseline, writeBaseline } from "../../baseline";
+import { runCheck } from "../../checker";
+import { loadProject } from "../../schema";
+import type { CheckResult, Violation } from "../../types";
+import { printJson } from "../output";
 
 export interface CheckOptions {
   json?: boolean;
@@ -19,6 +23,47 @@ export function registerCheck(program: Command): void {
     });
 }
 
-export async function runCheckCommand(_root: string, _opts: CheckOptions): Promise<number> {
-  throw notImplemented("check");
+export async function runCheckCommand(root: string, opts: CheckOptions): Promise<number> {
+  if (opts.updateBaseline) return updateBaselineEntries(root, [...new Set(opts.updateBaseline)]);
+  const result = await runCheck({ root });
+  if (opts.json) printJson(result);
+  else process.stdout.write(formatCheck(result));
+  return result.result === "fail" ? 1 : 0;
+}
+
+async function updateBaselineEntries(root: string, ids: string[]): Promise<number> {
+  const project = loadProject(root);
+  const result = await runCheck({ root, ids });
+  const updated = updateBaseline(project.baseline, ids, result.violations);
+  writeBaseline(project.root, updated);
+  const counts = new Map<string, number>();
+  for (const entry of updated.entries) counts.set(entry.invariant, (counts.get(entry.invariant) ?? 0) + 1);
+  for (const id of ids) {
+    const count = counts.get(id) ?? 0;
+    process.stdout.write(`${id}: ${count} ${count === 1 ? "entry" : "entries"} written\n`);
+  }
+  return 0;
+}
+
+function formatCheck(result: CheckResult): string {
+  const byInvariant = new Map<string, Violation[]>();
+  for (const violation of result.violations) {
+    const group = byInvariant.get(violation.invariant);
+    if (group) group.push(violation);
+    else byInvariant.set(violation.invariant, [violation]);
+  }
+  const lines = result.invariants.flatMap((invariant) =>
+    (byInvariant.get(invariant.id) ?? []).map(
+      (violation) =>
+        `${violation.file}:${violation.line} ${violation.invariant} [${violation.severity}] ${invariant.description}`,
+    ),
+  );
+  lines.push(`Baselined: ${result.violations.filter((violation) => violation.baselined).length}`);
+  const stale = result.invariants.filter((invariant) => invariant.status === "stale").map((invariant) => invariant.id);
+  if (stale.length > 0) lines.push(`Stale: ${stale.join(", ")}`);
+  for (const entry of result.resolved_baseline) {
+    lines.push(`Resolved: ${entry.invariant} ${entry.file} ${entry.fingerprint}`);
+  }
+  lines.push(`Result: ${result.result}`);
+  return `${lines.join("\n")}\n`;
 }
