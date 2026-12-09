@@ -1,5 +1,5 @@
 import { notImplemented } from "../errors";
-import type { Baseline, BaselineEntry, Match, ResolvedBaselineEntry, Violation } from "../types";
+import type { Baseline, Match, ResolvedBaselineEntry, Violation } from "../types";
 
 export type UnclassifiedViolation = Omit<Violation, "baselined">;
 
@@ -20,13 +20,7 @@ export function updateBaseline(_baseline: Baseline, _ids: string[], _violations:
   throw notImplemented("baseline.updateBaseline");
 }
 
-export function readBaseline(_root: string): Baseline {
-  throw notImplemented("baseline.readBaseline");
-}
-
 /** Writes `.invariant/baseline.json` sorted, with 2-space indent and a final newline. */
 export function writeBaseline(_root: string, _baseline: Baseline): void {
   throw notImplemented("baseline.writeBaseline");
 }
-
-export type { BaselineEntry };
