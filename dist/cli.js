@@ -10776,18 +10776,482 @@ async function runCheckCommand(_root, _opts) {
 }
 
 // src/cli/commands/compile.ts
-function registerCompile(program2) {
-  program2.command("compile <id>").description("Print the two Opengrep rules of one invariant").action(async (id) => {
-    process.exitCode = await runCompileCommand(process.cwd(), id);
-  });
-}
-async function runCompileCommand(_root, _id) {
-  throw notImplemented("compile");
+var import_yaml2 = __toESM(require_dist(), 1);
+
+// src/compilers/catalog.ts
+var SINK_CATALOG = {
+  js: {
+    log: [
+      "console.log(...)",
+      "console.info(...)",
+      "console.warn(...)",
+      "console.error(...)",
+      "console.debug(...)",
+      "logger.log(...)",
+      "logger.info(...)",
+      "logger.warn(...)",
+      "logger.error(...)",
+      "logger.debug(...)",
+      "log.log(...)",
+      "log.info(...)",
+      "log.warn(...)",
+      "log.error(...)",
+      "log.debug(...)"
+    ],
+    "http-response": [
+      "res.json(...)",
+      "res.send(...)",
+      "reply.send(...)",
+      "Response.json(...)",
+      "NextResponse.json(...)"
+    ],
+    analytics: ["analytics.track(...)", "posthog.capture(...)", "mixpanel.track(...)"],
+    "error-report": [
+      "Sentry.captureException(...)",
+      "Sentry.captureMessage(...)",
+      "Sentry.setUser(...)",
+      "Sentry.setContext(...)"
+    ]
+  },
+  python: {
+    log: [
+      "logging.debug(...)",
+      "logging.info(...)",
+      "logging.warning(...)",
+      "logging.error(...)",
+      "logging.exception(...)",
+      "logging.critical(...)",
+      "logger.debug(...)",
+      "logger.info(...)",
+      "logger.warning(...)",
+      "logger.error(...)",
+      "logger.exception(...)",
+      "logger.critical(...)",
+      "print(...)"
+    ],
+    "http-response": ["JsonResponse(...)", "HttpResponse(...)", "JSONResponse(...)"],
+    analytics: ["analytics.track(...)", "posthog.capture(...)"],
+    "error-report": [
+      "sentry_sdk.capture_exception(...)",
+      "sentry_sdk.capture_message(...)",
+      "sentry_sdk.set_user(...)",
+      "sentry_sdk.set_context(...)"
+    ]
+  }
+};
+
+// src/compilers/flow.ts
+function compileFlow(invariant) {
+  const sinks = invariant.flow.sinks.flatMap((sink) => SINK_CATALOG[invariant.language][sink]);
+  return {
+    targetRule: { patterns: [{ "pattern-either": sinks.map((pattern) => ({ pattern })) }] },
+    violationRule: {
+      mode: "taint",
+      "pattern-sources": invariant.flow.sources.flatMap((field) => [
+        { pattern: `$X.${field}` },
+        { pattern: `$X["${field}"]` }
+      ]),
+      "pattern-sinks": sinks.map((pattern) => ({ pattern }))
+    }
+  };
 }
 
-// src/agents-export/index.ts
-import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
+// src/compilers/forbidden.ts
+var TARGET_PATTERN = "(?s)\\A";
+function splitCall(call) {
+  const dot = call.lastIndexOf(".");
+  if (dot === -1) return void 0;
+  return { module: call.slice(0, dot), method: call.slice(dot + 1) };
+}
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function moduleRegex(module, language) {
+  const escaped = escapeRegex(module);
+  return language === "js" ? `^(node:)?${escaped}$` : `^${escaped}$`;
+}
+function namespacePatterns(language, call) {
+  const importPatterns = language === "js" ? [
+    'import * as $NAMESPACE from "$MODULE"\n...',
+    'import $NAMESPACE from "$MODULE"\n...',
+    'const $NAMESPACE = require("$MODULE")\n...'
+  ] : ["import $MODULE as $NAMESPACE\n..."];
+  return importPatterns.map((patternInside) => ({
+    patterns: [
+      { "pattern-inside": patternInside },
+      { "metavariable-regex": { metavariable: "$MODULE", regex: moduleRegex(call.module, language) } },
+      { pattern: `$NAMESPACE.${call.method}(...)` }
+    ]
+  }));
+}
+function violationRule(invariant) {
+  const { call } = invariant.forbidden;
+  const dotted = splitCall(call);
+  const alternatives = [{ pattern: `${call}(...)` }];
+  if (dotted) alternatives.push(...namespacePatterns(invariant.language, dotted));
+  return { "pattern-either": alternatives };
+}
+function compileForbidden(invariant) {
+  return {
+    targetRule: { "pattern-regex": TARGET_PATTERN },
+    violationRule: violationRule(invariant)
+  };
+}
+
+// src/compilers/guard/django.ts
+var HANDLER = "def $HANDLER($FIRST, $...ARGS):\n  ...";
+function handlerPatterns() {
+  return [{ pattern: HANDLER }, { "metavariable-regex": { metavariable: "$FIRST", regex: "^request$" } }];
+}
+function compileDjangoGuard(invariant) {
+  const guard = invariant.guard.guard;
+  return {
+    targetRule: { patterns: handlerPatterns() },
+    violationRule: {
+      patterns: [
+        ...handlerPatterns(),
+        // Each negative binds its own metavariables, and the call comes first: Opengrep ignores the exclusions otherwise.
+        { "pattern-not-inside": `def $CALLER($...CALLER_ARGS):
+  ...
+  ${guard}(...)` },
+        { "pattern-not-inside": `@${guard}
+def $DECORATED($...DECORATED_ARGS):
+  ...` },
+        { "pattern-not-inside": `@${guard}(...)
+def $DECORATOR_CALL($...DECORATOR_CALL_ARGS):
+  ...` }
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/express.ts
+var ROUTE_METHODS = "get|post|put|patch|delete";
+function compileExpressGuard(invariant) {
+  const guard = invariant.guard.guard;
+  const routes = [
+    { pattern: "$ROUTE.$METHOD($PATH, $HANDLER, ...)" },
+    { "metavariable-regex": { metavariable: "$METHOD", regex: `^(${ROUTE_METHODS})$` } }
+  ];
+  const handlerCall = `$ROUTE.$METHOD(..., (...) => {
+  ...
+  ${guard}(...)
+  ...
+}, ...)`;
+  const fileUse = `...
+$APP.use(..., ${guard}, ...)
+...`;
+  return {
+    targetRule: { patterns: routes },
+    violationRule: {
+      patterns: [
+        ...routes,
+        { "pattern-not": `$ROUTE.$METHOD(..., ${guard}, ...)` },
+        { "pattern-not-inside": fileUse },
+        { "pattern-not": handlerCall }
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/fastapi.ts
+var ROUTE_METHODS2 = "^(get|post|put|patch|delete)$";
+function compileFastapiGuard(invariant) {
+  const { guard } = invariant.guard;
+  const routeDecorator = "@$ROUTER.$METHOD(...)";
+  const targetPatterns = [
+    { pattern: `${routeDecorator}
+def $HANDLER(...):
+  ...` },
+    { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS2 } }
+  ];
+  return {
+    targetRule: { patterns: targetPatterns },
+    violationRule: {
+      patterns: [
+        ...targetPatterns,
+        { "pattern-not": `${routeDecorator}
+def $HANDLER(..., $PARAM=Depends(${guard}), ...):
+  ...` },
+        {
+          "pattern-not": `@$ROUTER.$METHOD(..., dependencies=[..., Depends(${guard}), ...], ...)
+def $HANDLER(...):
+  ...`
+        },
+        { "pattern-not": `${routeDecorator}
+def $HANDLER(...):
+  ...
+  ${guard}(...)
+  ...` },
+        // A router dependency sits outside the handler, so only a statement sequence can enclose it.
+        { "pattern-not-inside": `...
+APIRouter(..., dependencies=[..., Depends(${guard}), ...], ...)
+...` }
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/fastify.ts
+var ROUTE_METHOD = "^(get|post|put|patch|delete|head|options|all)$";
+var HOOK_EVENTS = ["preHandler", "onRequest"];
+function routeRegistrationPatterns() {
+  return [
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $HANDLER, ...)" },
+        { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHOD } }
+      ]
+    },
+    { pattern: "$FASTIFY.route(...)" }
+  ];
+}
+function guardAppliedPatterns(guard) {
+  const guardCall = { pattern: `${guard}(...)` };
+  const guardOptions = HOOK_EVENTS.flatMap((option) => [
+    { pattern: `{ ..., ${option}: ${guard}, ... }` },
+    { pattern: `{ ..., ${option}: [..., ${guard}, ...], ... }` }
+  ]);
+  return [
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $HANDLER)" },
+        { "metavariable-pattern": { metavariable: "$HANDLER", ...guardCall } }
+      ]
+    },
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $OPTS, $HANDLER, ...)" },
+        { "metavariable-pattern": { metavariable: "$HANDLER", ...guardCall } }
+      ]
+    },
+    {
+      patterns: [
+        { pattern: "$FASTIFY.$METHOD($PATH, $OPTS, ...)" },
+        { "metavariable-pattern": { metavariable: "$OPTS", "pattern-either": guardOptions } }
+      ]
+    },
+    {
+      patterns: [
+        { pattern: "$FASTIFY.route($OPTS)" },
+        {
+          "metavariable-pattern": {
+            metavariable: "$OPTS",
+            "pattern-either": [...guardOptions, guardCall]
+          }
+        }
+      ]
+    }
+  ];
+}
+function routesAfterHook(event, guard) {
+  return [`$FASTIFY.addHook("${event}", ${guard});
+...`, `addHook("${event}", ${guard});
+...`].map((pattern) => ({
+    "pattern-not-inside": { pattern }
+  }));
+}
+function compileFastifyGuard(invariant) {
+  const { guard } = invariant.guard;
+  return {
+    targetRule: { "pattern-either": routeRegistrationPatterns() },
+    violationRule: {
+      patterns: [
+        { "pattern-either": routeRegistrationPatterns() },
+        ...HOOK_EVENTS.flatMap((event) => routesAfterHook(event, guard)),
+        ...guardAppliedPatterns(guard).map((applied) => ({ "pattern-not": applied }))
+      ]
+    }
+  };
+}
+
+// src/compilers/guard/nextjs.ts
+var HANDLER_METHODS = "^(GET|POST|PUT|PATCH|DELETE)$";
+var HANDLER_PATTERNS = [
+  "export async function $METHOD($...ARGS) { ... }",
+  "export function $METHOD($...ARGS) { ... }",
+  "export const $METHOD = async ($...ARGS) => { ... }",
+  "export const $METHOD = async ($...ARGS) => ...",
+  "export const $METHOD = ($...ARGS) => { ... }",
+  "export const $METHOD = ($...ARGS) => ..."
+];
+var ROUTE_FILE_GLOB = "route.[tj]s";
+var ROUTE_FILE_PATTERN = /(^|\/)route\.(ts|js|\[tj\]s|\*)$/;
+function routeFileGlobs(scope) {
+  const globs = scope.map((glob) => {
+    if (ROUTE_FILE_PATTERN.test(glob)) return glob;
+    let base = glob.replace(/\/+$/, "");
+    while (/\/[^/]*\*[^/]*$/.test(base)) base = base.slice(0, base.lastIndexOf("/"));
+    return base && base !== "**" ? `${base}/**/${ROUTE_FILE_GLOB}` : `**/${ROUTE_FILE_GLOB}`;
+  });
+  return [...new Set(globs)];
+}
+var HANDLER_MATCH = [
+  { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
+  { "metavariable-regex": { metavariable: "$METHOD", regex: HANDLER_METHODS } }
+];
+function guardShapes(guard) {
+  return [
+    `export async function $METHOD($...ARGS) {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export function $METHOD($...ARGS) {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export const $METHOD = async ($...ARGS) => {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export const $METHOD = async ($...ARGS) => ${guard}(...)`,
+    `export const $METHOD = ($...ARGS) => {
+  ...
+  ${guard}(...)
+  ...
+}`,
+    `export const $METHOD = ($...ARGS) => ${guard}(...)`
+  ];
+}
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function violationPatterns(guard) {
+  const patterns = [...HANDLER_MATCH];
+  if (guard.includes("$")) {
+    patterns.push({ "pattern-not-regex": `(?<![A-Za-z0-9_$.])${escapeRegExp(guard)}\\s*\\(` });
+  } else {
+    for (const shape of guardShapes(guard)) patterns.push({ "pattern-not": shape });
+  }
+  return { patterns };
+}
+function compileNextjsGuard(invariant) {
+  const paths = { include: routeFileGlobs(invariant.scope) };
+  return {
+    targetRule: { paths, patterns: HANDLER_MATCH },
+    violationRule: { paths, ...violationPatterns(invariant.guard.guard) }
+  };
+}
+
+// src/compilers/order.ts
+var DIRECT = (call) => [call];
+var JS_IF = (call) => ["if (...) {", "  ...", `  ${call}`, "  ...", "}"];
+var JS_TRY = (call) => ["try {", "  ...", `  ${call}`, "  ...", "} catch ($E) {", "  ...", "}"];
+var PYTHON_IF = (call) => ["if ...:", "  ...", `  ${call}`, "  ..."];
+var PYTHON_TRY = (call) => ["try:", "  ...", `  ${call}`, "  ...", "except $E:", "  ..."];
+function callContexts(language) {
+  return language === "python" ? [DIRECT, PYTHON_IF, PYTHON_TRY] : [DIRECT, JS_IF, JS_TRY];
+}
+function targetBodies(language, then) {
+  return callContexts(language).map((context) => ["$...B", ...context(then), "$...A"]);
+}
+function safeRegions(language, first, then) {
+  return callContexts(language).map((context) => ({ pattern: [...context(first), "...", then].join("\n") }));
+}
+function functions(language, statements) {
+  const body = statements.map((line) => `  ${line}`).join("\n");
+  if (language === "python") return [{ pattern: `def $FUNC(...):
+${body}` }];
+  return [
+    { pattern: `function $FUNC(...) {
+${body}
+}` },
+    {
+      patterns: [
+        { pattern: `(...) => {
+${body}
+}` },
+        {
+          "pattern-not-inside": {
+            "pattern-either": [
+              { pattern: "const $VAR = ..." },
+              { pattern: "let $VAR = ..." },
+              { pattern: "var $VAR = ..." }
+            ]
+          }
+        }
+      ]
+    }
+  ];
+}
+function compileOrder(invariant) {
+  const first = `${invariant.order.first}(...)`;
+  const then = `${invariant.order.then}(...)`;
+  const targets = targetBodies(invariant.language, then).flatMap(
+    (statements) => functions(invariant.language, statements)
+  );
+  return {
+    targetRule: { "pattern-either": targets },
+    violationRule: {
+      patterns: [
+        { pattern: then },
+        { "pattern-not-inside": { "pattern-either": safeRegions(invariant.language, first, then) } }
+      ]
+    }
+  };
+}
+
+// src/compilers/index.ts
+var OPENGREP_LANGUAGES = {
+  js: ["javascript", "typescript"],
+  python: ["python"]
+};
+function targetRuleId(invariantId) {
+  return `${invariantId}.target`;
+}
+function violationRuleId(invariantId) {
+  return `${invariantId}.violation`;
+}
+function compileParts(invariant) {
+  switch (invariant.kind) {
+    case "guard":
+      switch (invariant.guard.framework) {
+        case "express":
+          return compileExpressGuard(invariant);
+        case "fastify":
+          return compileFastifyGuard(invariant);
+        case "nextjs":
+          return compileNextjsGuard(invariant);
+        case "django":
+          return compileDjangoGuard(invariant);
+        case "fastapi":
+          return compileFastapiGuard(invariant);
+      }
+      break;
+    case "flow":
+      return compileFlow(invariant);
+    case "order":
+      return compileOrder(invariant);
+    case "forbidden":
+      return compileForbidden(invariant);
+  }
+}
+function compileInvariant(invariant) {
+  const parts = compileParts(invariant);
+  const common = {
+    languages: OPENGREP_LANGUAGES[invariant.language],
+    paths: { include: invariant.scope }
+  };
+  return {
+    target: {
+      id: targetRuleId(invariant.id),
+      message: `Target of invariant ${invariant.id}`,
+      severity: "INFO",
+      ...common,
+      ...parts.targetRule
+    },
+    violation: {
+      id: violationRuleId(invariant.id),
+      message: `${invariant.id}: ${invariant.description}`,
+      severity: invariant.severity === "block" ? "ERROR" : "WARNING",
+      ...common,
+      ...parts.violationRule
+    }
+  };
+}
 
 // src/schema/index.ts
 var import_yaml = __toESM(require_dist(), 1);
@@ -11405,7 +11869,7 @@ __export(util_exports, {
   defineLazyInternal: () => defineLazyInternal,
   derived: () => derived,
   esc: () => esc,
-  escapeRegex: () => escapeRegex,
+  escapeRegex: () => escapeRegex2,
   explicitlyAborted: () => explicitlyAborted,
   extend: () => extend,
   finalizeIssue: () => finalizeIssue,
@@ -11750,7 +12214,7 @@ var primitiveTypes = /* @__PURE__ */ new Set([
   "symbol",
   "undefined"
 ]);
-function escapeRegex(str) {
+function escapeRegex2(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function clone(inst, def, params) {
@@ -12805,7 +13269,7 @@ function emoji() {
 var ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
 var ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
 var mac = (delimiter) => {
-  const escapedDelim = escapeRegex(delimiter ?? ":");
+  const escapedDelim = escapeRegex2(delimiter ?? ":");
   return new RegExp(`^(?:[0-9A-F]{2}${escapedDelim}){5}[0-9A-F]{2}$|^(?:[0-9a-f]{2}${escapedDelim}){5}[0-9a-f]{2}$`);
 };
 var cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
@@ -13230,7 +13694,7 @@ var $ZodCheckUpperCase = /* @__PURE__ */ $constructor("$ZodCheckUpperCase", (ins
 });
 var $ZodCheckIncludes = /* @__PURE__ */ $constructor("$ZodCheckIncludes", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const escapedRegex = escapeRegex(def.includes);
+  const escapedRegex = escapeRegex2(def.includes);
   const pattern = new RegExp(typeof def.position === "number" ? `^.{${def.position},}${escapedRegex}` : escapedRegex);
   def.pattern = pattern;
   inst._zod.check = (payload) => {
@@ -13249,7 +13713,7 @@ var $ZodCheckIncludes = /* @__PURE__ */ $constructor("$ZodCheckIncludes", (inst,
 });
 var $ZodCheckStartsWith = /* @__PURE__ */ $constructor("$ZodCheckStartsWith", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const pattern = new RegExp(`^${escapeRegex(def.prefix)}.*`);
+  const pattern = new RegExp(`^${escapeRegex2(def.prefix)}.*`);
   def.pattern ?? (def.pattern = pattern);
   inst._zod.check = (payload) => {
     if (payload.value.startsWith(def.prefix))
@@ -13267,7 +13731,7 @@ var $ZodCheckStartsWith = /* @__PURE__ */ $constructor("$ZodCheckStartsWith", (i
 });
 var $ZodCheckEndsWith = /* @__PURE__ */ $constructor("$ZodCheckEndsWith", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const pattern = new RegExp(`.*${escapeRegex(def.suffix)}$`);
+  const pattern = new RegExp(`.*${escapeRegex2(def.suffix)}$`);
   def.pattern ?? (def.pattern = pattern);
   inst._zod.check = (payload) => {
     if (payload.value.endsWith(def.suffix))
@@ -15260,7 +15724,7 @@ var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
   inst._zod.values = valuesSet;
   defineLazyInternal(inst, "pattern", (zod) => {
     const patternValues = getEnumValues(zod.def.entries).filter((k) => propertyKeyTypes.has(typeof k));
-    return new RegExp(patternValues.length ? `^(${patternValues.map((o) => escapeRegex(o.toString())).join("|")})$` : "^[^\\s\\S]$");
+    return new RegExp(patternValues.length ? `^(${patternValues.map((o) => escapeRegex2(o.toString())).join("|")})$` : "^[^\\s\\S]$");
   });
   inst._zod.parse = (payload, _ctx) => {
     const input2 = payload.value;
@@ -15282,7 +15746,7 @@ var $ZodLiteral = /* @__PURE__ */ $constructor("$ZodLiteral", (inst, def) => {
   inst._zod.values = values;
   defineLazyInternal(inst, "pattern", (zod) => {
     const vals = zod.def.values;
-    return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex(o) : o ? escapeRegex(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
+    return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex2(o) : o ? escapeRegex2(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
   });
   inst._zod.parse = (payload, _ctx) => {
     const input2 = payload.value;
@@ -15678,7 +16142,7 @@ var $ZodTemplateLiteral = /* @__PURE__ */ $constructor("$ZodTemplateLiteral", (i
       }
       regexParts.push(cleanRegex(source));
     } else if (part === null || primitiveTypes.has(typeof part)) {
-      regexParts.push(escapeRegex(`${part}`));
+      regexParts.push(escapeRegex2(`${part}`));
     } else {
       throw new Error(`Invalid template literal part: ${part}`);
     }
@@ -30670,7 +31134,24 @@ function fieldOf(issue2) {
   return issue2.path.findLast((segment) => typeof segment === "string") ?? "(root)";
 }
 
+// src/cli/commands/compile.ts
+function registerCompile(program2) {
+  program2.command("compile <id>").description("Print the two Opengrep rules of one invariant").action(async (id) => {
+    process.exitCode = await runCompileCommand(process.cwd(), id);
+  });
+}
+async function runCompileCommand(root, id) {
+  const project = loadProject(root);
+  const invariant = project.invariants.find((candidate) => candidate.id === id);
+  if (!invariant) throw new InvariantError(`unknown invariant ${id}`);
+  const { target, violation } = compileInvariant(invariant);
+  process.stdout.write((0, import_yaml2.stringify)({ rules: [target, violation] }, { aliasDuplicateObjects: false }));
+  return 0;
+}
+
 // src/agents-export/index.ts
+import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, realpathSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
 var START_MARKER = "<!-- invariant:start -->";
 var END_MARKER = "<!-- invariant:end -->";
 var HEADING = "## Security invariants";
@@ -30814,70 +31295,8 @@ function compareText(a, b) {
 import { readFileSync as readFileSync4 } from "node:fs";
 import { join as join4 } from "node:path";
 
-// src/compilers/catalog.ts
-var SINK_CATALOG = {
-  js: {
-    log: [
-      "console.log(...)",
-      "console.info(...)",
-      "console.warn(...)",
-      "console.error(...)",
-      "console.debug(...)",
-      "logger.log(...)",
-      "logger.info(...)",
-      "logger.warn(...)",
-      "logger.error(...)",
-      "logger.debug(...)",
-      "log.log(...)",
-      "log.info(...)",
-      "log.warn(...)",
-      "log.error(...)",
-      "log.debug(...)"
-    ],
-    "http-response": [
-      "res.json(...)",
-      "res.send(...)",
-      "reply.send(...)",
-      "Response.json(...)",
-      "NextResponse.json(...)"
-    ],
-    analytics: ["analytics.track(...)", "posthog.capture(...)", "mixpanel.track(...)"],
-    "error-report": [
-      "Sentry.captureException(...)",
-      "Sentry.captureMessage(...)",
-      "Sentry.setUser(...)",
-      "Sentry.setContext(...)"
-    ]
-  },
-  python: {
-    log: [
-      "logging.debug(...)",
-      "logging.info(...)",
-      "logging.warning(...)",
-      "logging.error(...)",
-      "logging.exception(...)",
-      "logging.critical(...)",
-      "logger.debug(...)",
-      "logger.info(...)",
-      "logger.warning(...)",
-      "logger.error(...)",
-      "logger.exception(...)",
-      "logger.critical(...)",
-      "print(...)"
-    ],
-    "http-response": ["JsonResponse(...)", "HttpResponse(...)", "JSONResponse(...)"],
-    analytics: ["analytics.track(...)", "posthog.capture(...)"],
-    "error-report": [
-      "sentry_sdk.capture_exception(...)",
-      "sentry_sdk.capture_message(...)",
-      "sentry_sdk.set_user(...)",
-      "sentry_sdk.set_context(...)"
-    ]
-  }
-};
-
 // src/engine/index.ts
-var import_yaml2 = __toESM(require_dist(), 1);
+var import_yaml3 = __toESM(require_dist(), 1);
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -30929,7 +31348,7 @@ async function scan(options) {
   const configDir = await mkdtemp(join3(tmpdir(), "invariant-rules-"));
   try {
     const configPath = join3(configDir, "rules.yml");
-    await writeFile(configPath, (0, import_yaml2.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
+    await writeFile(configPath, (0, import_yaml3.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
     const args = [
       "scan",
       // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
@@ -31085,7 +31504,7 @@ async function extract(root, exclude) {
       callMatches.push(match);
       continue;
     }
-    const { callee, args } = splitCall(match.matchedText);
+    const { callee, args } = splitCall2(match.matchedText);
     sinks.push({
       catalog: sink.catalog,
       file: match.file,
@@ -31108,7 +31527,7 @@ function lineReader(root) {
     return lines;
   };
 }
-function splitCall(text) {
+function splitCall2(text) {
   const open2 = text.indexOf("(");
   if (open2 === -1) return { callee: text.trim(), args: "" };
   return { callee: callName(text.slice(0, open2)), args: text.slice(open2 + 1, text.lastIndexOf(")")) };
@@ -31127,7 +31546,7 @@ function callFacts(matches) {
   const calls = /* @__PURE__ */ new Map();
   const places = /* @__PURE__ */ new Set();
   for (const match of matches) {
-    const { callee, args } = splitCall(match.matchedText);
+    const { callee, args } = splitCall2(match.matchedText);
     const place = `${match.file}\0${match.startLine}\0${callee}`;
     if (places.has(place)) continue;
     places.add(place);
@@ -31454,7 +31873,7 @@ function dedupe(values) {
 }
 
 // src/extractors/fastapi.ts
-var ROUTE_METHODS = "^(get|post|put|patch|delete)$";
+var ROUTE_METHODS3 = "^(get|post|put|patch|delete)$";
 var DOTTED_CALLEE = "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$";
 var HANDLER_RULE = "fastapi-handler";
 var BODY_CALL_RULE = "fastapi-body-call";
@@ -31474,7 +31893,7 @@ var RULE_PACK2 = [
     severity: "INFO",
     patterns: [
       { pattern: "@$ROUTER.$METHOD($PATH, ...)\ndef $HANDLER(...):\n  ..." },
-      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS } },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS3 } },
       { "metavariable-regex": { metavariable: "$PATH", regex: `^["']` } }
     ]
   },
@@ -31487,7 +31906,7 @@ var RULE_PACK2 = [
       { "pattern-inside": "@$ROUTER.$METHOD(...)\ndef $HANDLER(...):\n  ..." },
       { "pattern-inside": "$CALLEE(...)" },
       { pattern: "$CALLEE" },
-      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS } },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS3 } },
       { "metavariable-regex": { metavariable: "$CALLEE", regex: DOTTED_CALLEE } }
     ]
   },
@@ -31791,8 +32210,8 @@ function sortHandlers(handlers) {
 }
 
 // src/extractors/nextjs.ts
-var HANDLER_METHODS = "^(GET|POST|PUT|PATCH|DELETE)$";
-var HANDLER_PATTERNS = [
+var HANDLER_METHODS2 = "^(GET|POST|PUT|PATCH|DELETE)$";
+var HANDLER_PATTERNS2 = [
   "export async function $METHOD($...ARGS) { ... }",
   "export function $METHOD($...ARGS) { ... }",
   "export const $METHOD = async ($...ARGS) => { ... }",
@@ -31808,8 +32227,8 @@ var RULE_PACK4 = [
     severity: "INFO",
     paths: { include: ["**/route.ts", "**/route.js"] },
     patterns: [
-      { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
-      { "metavariable-regex": { metavariable: "$METHOD", regex: HANDLER_METHODS } }
+      { "pattern-either": HANDLER_PATTERNS2.map((pattern) => ({ pattern })) },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: HANDLER_METHODS2 } }
     ]
   }
 ];
