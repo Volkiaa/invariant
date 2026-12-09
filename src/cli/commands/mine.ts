@@ -1,6 +1,7 @@
 import type { Command } from "commander";
-import { notImplemented } from "../../errors";
 import { buildFactIndex, formatFactIndex } from "../../facts";
+import { mine, mineRequest } from "../../miner";
+import type { MiningReport } from "../../types";
 import { printJson } from "../output";
 
 export interface MineOptions {
@@ -28,5 +29,24 @@ export async function runMineCommand(root: string, opts: MineOptions): Promise<n
     else process.stdout.write(formatFactIndex(facts));
     return 0;
   }
-  throw notImplemented("mine");
+  if (opts.dryRun) {
+    printJson(await mineRequest(root));
+    return 0;
+  }
+  const report = await mine({ root });
+  if (opts.json) printJson(report);
+  else process.stdout.write(formatReport(report));
+  return 0;
+}
+
+function formatReport(report: MiningReport): string {
+  const lines = [`Prompt version: ${report.prompt_version}`, `Candidates: ${report.candidates.length}`];
+  for (const candidate of report.candidates) {
+    lines.push(`${candidate.id} [${candidate.kind}] ${candidate.holding}/${candidate.targets}`);
+    for (const outlier of candidate.outliers) lines.push(`  ${outlier.file}:${outlier.line}`);
+  }
+  lines.push(`Dropped: ${report.dropped.length}`);
+  for (const dropped of report.dropped) lines.push(`  ${dropped.id} ${dropped.reason}: ${dropped.detail}`);
+  lines.push(`Skipped: ${report.skipped_rejected} rejected, ${report.skipped_existing} existing`);
+  return `${lines.join("\n")}\n`;
 }
