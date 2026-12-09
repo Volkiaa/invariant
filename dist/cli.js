@@ -31329,7 +31329,7 @@ var RULE_PACK2 = [
     ]
   }
 ];
-var MAX_SNIPPET_LINES2 = 20;
+var MAX_SNIPPET_LINES3 = 20;
 var ROUTE_FILE = /^app\/(?:(.*)\/)?route\.[tj]s$/;
 var FUNCTION_DECLARATION = /^export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/;
 var CONST_DECLARATION = /^export\s+const\s+([A-Za-z_$][\w$]*)\s*=/;
@@ -31375,7 +31375,7 @@ async function extract6(root, exclude) {
       // The extractor sees no invariant, so every body callee is a possible guard that M1 counts.
       guards: parsed.calls,
       calls: parsed.calls,
-      snippet: cutSnippet(match.matchedText.trimEnd())
+      snippet: cutSnippet2(match.matchedText.trimEnd())
     });
   }
   return { handlers: [...handlers.values()] };
@@ -31453,13 +31453,13 @@ function codeOnly(text) {
   }
   return code;
 }
-function cutSnippet(snippet) {
+function cutSnippet2(snippet) {
   const lines = snippet.split("\n");
-  return lines.length <= MAX_SNIPPET_LINES2 ? snippet : lines.slice(0, MAX_SNIPPET_LINES2).join("\n");
+  return lines.length <= MAX_SNIPPET_LINES3 ? snippet : lines.slice(0, MAX_SNIPPET_LINES3).join("\n");
 }
 
 // src/facts/index.ts
-var MAX_SNIPPET_LINES3 = 20;
+var MAX_SNIPPET_LINES4 = 20;
 var EXTRACTORS = {
   express: extract3,
   fastify: extract5,
@@ -31480,11 +31480,11 @@ function mergeFactIndexes(frameworks, partials) {
   const handlers = sortByFileThenLine(
     partials.flatMap((partial2) => partial2.handlers ?? []).map((handler) => ({
       ...handler,
-      snippet: cutSnippet2(handler.snippet)
+      snippet: cutSnippet3(handler.snippet)
     }))
   );
   const sinks = sortByFileThenLine(
-    partials.flatMap((partial2) => partial2.sinks ?? []).map((sink) => ({ ...sink, snippet: cutSnippet2(sink.snippet) }))
+    partials.flatMap((partial2) => partial2.sinks ?? []).map((sink) => ({ ...sink, snippet: cutSnippet3(sink.snippet) }))
   );
   const models = sortByFileThenLine(partials.flatMap((partial2) => partial2.models ?? []));
   const calls = mergeCalls(partials.flatMap((partial2) => partial2.calls ?? []));
@@ -31511,9 +31511,9 @@ function sinkLine(sink) {
   const fields = sink.fields.length === 0 ? "" : ` fields: ${sink.fields.join(", ")}`;
   return `  ${sink.file}:${sink.line} ${sink.catalog} ${sink.callee}${fields}`;
 }
-function cutSnippet2(snippet) {
+function cutSnippet3(snippet) {
   const lines = snippet.split("\n");
-  return lines.length <= MAX_SNIPPET_LINES3 ? snippet : lines.slice(0, MAX_SNIPPET_LINES3).join("\n");
+  return lines.length <= MAX_SNIPPET_LINES4 ? snippet : lines.slice(0, MAX_SNIPPET_LINES4).join("\n");
 }
 function sortByFileThenLine(facts) {
   const unique2 = /* @__PURE__ */ new Map();
