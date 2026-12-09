@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { notImplemented } from "../../errors";
+import { exportAgents } from "../../agents-export";
 
 export interface ExportAgentsOptions {
   target: string;
@@ -15,6 +15,8 @@ export function registerExportAgents(program: Command): void {
     });
 }
 
-export async function runExportAgentsCommand(_root: string, _opts: ExportAgentsOptions): Promise<number> {
-  throw notImplemented("export-agents");
+export async function runExportAgentsCommand(root: string, opts: ExportAgentsOptions): Promise<number> {
+  exportAgents(root, opts.target);
+  process.stdout.write(`wrote ${opts.target}\n`);
+  return 0;
 }
