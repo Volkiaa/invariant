@@ -1,5 +1,7 @@
 import { createServer } from "node:http";
 
+const ACTION_USER = { login: "github-actions[bot]", type: "Bot" };
+
 /**
  * Minimal fake of the GitHub REST endpoints that the Action may call. Every request is recorded in `requests`.
  * Supported: pulls files/comments/reviews, issue comments, code-scanning SARIF upload, repo info, git refs/commits/blobs/trees, pulls list/create.
@@ -26,13 +28,13 @@ export async function startFakeGitHub({ prFiles = [], openPulls = [], sarifStatu
     if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments$/))
       return send(200, state.reviewComments);
     if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews$/)) {
-      for (const c of body.comments ?? []) state.reviewComments.push({ id: state.nextId++, ...c });
+      for (const c of body.comments ?? []) state.reviewComments.push({ id: state.nextId++, user: ACTION_USER, ...c });
       return send(200, { id: state.nextId++ });
     }
     if (req.method === "GET" && m(/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/))
       return send(200, state.issueComments);
     if (req.method === "POST" && m(/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/)) {
-      const c = { id: state.nextId++, body: body.body };
+      const c = { id: state.nextId++, user: ACTION_USER, body: body.body };
       state.issueComments.push(c);
       return send(201, c);
     }
