@@ -4,6 +4,207 @@ Invariant mines your repository's own security invariants, enforces them on ever
 
 Status: under development. See `docs/milestones/` for the specs of v0.1 (Enforce), v0.2 (Mine) and v0.3 (Agent context).
 
+## Install
+
+Invariant runs on Node 22 or newer. Install the CLI from npm:
+
+```sh
+npm install -g invariant-cli
+invariant --help
+```
+
+From a checkout of this repository, run `pnpm build` and then `node dist/cli.js` in place of `invariant`.
+
+On first use Invariant downloads its pinned Opengrep release and checks the SHA-256 of the binary. It caches the binary in `$XDG_CACHE_HOME/invariant/` (`~/.cache/invariant/` by default).
+
+## Quick start
+
+```sh
+cd your-repository
+invariant init                          # create .invariant/
+$EDITOR .invariant/invariants/no-email-in-logs.yml
+invariant check                         # find the violations in today's code
+invariant check --update-baseline no-email-in-logs
+invariant check                         # now it passes; only new code must comply
+invariant status                        # see each invariant and its baseline
+```
+
+## Commands
+
+All commands read `.invariant/` in the current directory. Errors go to stderr, prefixed with `invariant:`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Pass: every invariant holds, or each violation is in the baseline. |
+| `1` | Fail: a new violation of a `block` invariant, or a stale invariant. |
+| `2` | Error: an invalid file, an unknown id, a failure of Opengrep, a checksum mismatch or a network error. |
+
+### `invariant init`
+
+Creates `.invariant/config.yml`, `.invariant/invariants/`, `.invariant/baseline.json` and `.invariant/rejected.yml`, and adds `.invariant/candidates/` to `.gitignore`. It exits `0`. When `.invariant/` already exists it changes no file and exits `2`.
+
+### `invariant check`
+
+Compiles each invariant to an Opengrep rule and scans the repository. It prints one line per violation, then the baseline count, the stale invariants, the resolved baseline entries and the result.
+
+```sh
+invariant check
+invariant check --json
+invariant check --update-baseline admin-guard no-email-in-logs
+invariant check --changed
+```
+
+| Flag | Effect |
+|---|---|
+| `--json` | Print the result as JSON instead of text. |
+| `--update-baseline <ids...>` | Write the current violations of these invariants, and only these, to `.invariant/baseline.json`. It exits `0`, or `2` for an unknown id. |
+| `--changed` | Scan only the files that differ from `HEAD`. The scan is partial: it writes a notice to stderr and does not report stale invariants. CI runs the full scan. |
+
+The JSON output holds `scan` (`full` or `partial`), `result` (`pass` or `fail`), the `invariants` with `id`, `kind`, `severity`, `status` (`ok`, `violated` or `stale`), `targets`, `holding` and `description`, the `violations` with `invariant`, `file`, `line`, `fingerprint`, `severity` and `baselined`, and the `resolved_baseline`.
+
+### `invariant status`
+
+Prints one line per invariant with its severity, its status, its support (`holding/targets`) and its description. Each baseline entry follows on its own line. `status --json` prints the same fields plus a `baseline` list of `{file, line, fingerprint}`.
+
+`status` exits `0` even when `check` would fail. It exits `2` on an error, for example an invalid file.
+
+### `invariant compile <id>`
+
+Prints the two Opengrep rules of one invariant, the target rule and the violation rule, as one YAML document. Use it to run the rules with Opengrep yourself or to read what an invariant compiles to. An unknown id exits `2`.
+
+## Invariant files
+
+An invariant is one file in `.invariant/invariants/`, named `<id>.yml`. Every file has the same fields, and exactly one params block whose key is the kind.
+
+| Field | Meaning |
+|---|---|
+| `id` | Required. `^[a-z0-9][a-z0-9-]{2,63}$`. Must equal the file name without `.yml`. |
+| `kind` | Required. `guard`, `flow`, `order` or `forbidden`. Selects the params block. |
+| `language` | Required. `js` (also covers TypeScript) or `python`. |
+| `description` | Required. One sentence, shown in the output and in the review comments. |
+| `scope` | Required. Globs relative to the repository root. `config.yml` `exclude` also applies. |
+| `severity` | `block` (default) or `warn`. A `warn` violation is reported but does not fail `check`. |
+| `owner` | Optional. Free text, for example `"@acme/security"`. |
+| `guard`, `flow`, `order`, `forbidden` | Required, exactly one. The params of the kind. |
+
+The names in `guard`, `first`, `then` and `call` are dotted identifiers: `^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$`. Field names in `flow.sources` are `^[A-Za-z_][A-Za-z0-9_]*$`. Sinks are ids of the Flow sink catalog. An invariant file comes from a pull request, so an invalid name exits `2` before Opengrep runs.
+
+A guard needs one framework: `express`, `fastify`, `nextjs`, `django` or `fastapi`.
+
+### Guard
+
+Every handler in a scope calls a given guard.
+
+```yaml
+id: admin-guard
+kind: guard
+language: js
+description: Admin endpoints must check the admin role.
+scope: ["src/routes/admin.js"]
+severity: block
+guard: { framework: express, guard: requireAdmin }
+```
+
+### Flow
+
+Data from a given source never reaches a given sink.
+
+```yaml
+id: no-email-in-logs
+kind: flow
+language: js
+description: User email addresses are PII and must never reach the logs.
+scope: ["src/routes/**"]
+flow: { sources: [email], sinks: [log] }
+```
+
+### Order
+
+A given call happens before another given call.
+
+```yaml
+id: webhook-verified-first
+kind: order
+language: js
+description: A webhook body is parsed only after its signature is verified.
+scope: ["src/routes/**"]
+order: { first: verifySignature, then: JSON.parse }
+```
+
+### Forbidden
+
+A given call never appears in a scope.
+
+```yaml
+id: no-dangerous-call
+kind: forbidden
+language: js
+description: child_process.exec must not be used.
+scope: ["src/**"]
+forbidden: { call: child_process.exec }
+```
+
+## Flow sink catalog
+
+`flow.sinks` takes one or more of these 4 ids. Each id holds the calls that count as a sink.
+
+| Id | JavaScript | Python |
+|---|---|---|
+| `log` | `console.log`, `console.info`, `console.warn`, `console.error`, `console.debug`, `logger.log`, `logger.info`, `logger.warn`, `logger.error`, `logger.debug`, `log.log`, `log.info`, `log.warn`, `log.error`, `log.debug` | `logging.debug`, `logging.info`, `logging.warning`, `logging.error`, `logging.exception`, `logging.critical`, `logger.debug`, `logger.info`, `logger.warning`, `logger.error`, `logger.exception`, `logger.critical`, `print` |
+| `http-response` | `res.json`, `res.send`, `reply.send`, `Response.json`, `NextResponse.json` | `JsonResponse`, `HttpResponse`, `JSONResponse` |
+| `analytics` | `analytics.track`, `posthog.capture`, `mixpanel.track` | `analytics.track`, `posthog.capture` |
+| `error-report` | `Sentry.captureException`, `Sentry.captureMessage`, `Sentry.setUser`, `Sentry.setContext` | `sentry_sdk.capture_exception`, `sentry_sdk.capture_message`, `sentry_sdk.set_user`, `sentry_sdk.set_context` |
+
+## Baseline workflow
+
+An invariant that you adopt today usually fails on code that already exists. Put those violations in the baseline, so only new code must comply.
+
+1. Write the invariant and run `invariant check`. It exits `1` and lists the violations.
+2. Run `invariant check --update-baseline <id>` for each invariant. The command writes their current violations to `.invariant/baseline.json` and exits `0`.
+3. Run `invariant check` again. It exits `0` and counts the entries as baselined.
+4. Commit the invariant and `.invariant/baseline.json`. A baseline entry stays visible in `invariant status` until someone fixes it.
+
+A violation that the baseline does not hold is a new violation. `check` exits `1` on it, and the Action comments on it.
+
+A fingerprint ignores line numbers and runs of whitespace, so a moved violation stays baselined.
+
+A **stale invariant** is an invariant whose scope matches zero targets. It protects nothing, so a full `check` fails on it with `Stale: <id>`. Fix the scope after a refactor instead of deleting the invariant.
+
+A **resolved entry** is a baseline entry whose violation is gone. `check` prints it as `Resolved: ...` and passes. `invariant check --update-baseline <id>` then drops it from the baseline.
+
+## GitHub Action
+
+The Action runs `invariant check` on every pull request. It posts one review with an inline comment for each new violation that the diff adds, and it creates or updates one summary comment with the result table, the new violations outside the diff and the stale invariants. It uploads the violations to code scanning as SARIF, writes the job summary and fails the job when `check` fails.
+
+A pull request from a fork gets no review and no comment; the result goes to the job summary only.
+
+```yaml
+name: Invariant
+on: [pull_request]
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+jobs:
+  invariant:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Volkiaa/invariant@main
+        with:
+          mode: check
+          github-token: ${{ github.token }}
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `mode` | `check` | Run the full check and report the result. |
+| `github-token` | `${{ github.token }}` | Token for the GitHub API. |
+
+The permissions are required: `contents: read` to read the repository, `pull-requests: write` for the review and the summary comment, and `security-events: write` for the SARIF upload. Without them the job fails.
+
 ## Development
 
 ```sh
