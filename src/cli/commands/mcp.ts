@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { notImplemented } from "../../errors";
+import { startMcpServer } from "../../mcp";
 
 export function registerMcp(program: Command): void {
   program
@@ -10,6 +10,7 @@ export function registerMcp(program: Command): void {
     });
 }
 
-export async function runMcpCommand(_root: string): Promise<number> {
-  throw notImplemented("mcp");
+export async function runMcpCommand(root: string): Promise<number> {
+  await startMcpServer(root);
+  return 0;
 }
