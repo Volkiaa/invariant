@@ -30527,8 +30527,8 @@ var guardParamsSchema = external_exports.strictObject({
   guard: external_exports.string().regex(NAME_RE)
 });
 var flowParamsSchema = external_exports.strictObject({
-  sources: external_exports.array(external_exports.string().regex(SOURCE_RE)),
-  sinks: external_exports.array(external_exports.enum(SINK_CATALOG_IDS))
+  sources: external_exports.array(external_exports.string().regex(SOURCE_RE)).min(1, "must list at least one source"),
+  sinks: external_exports.array(external_exports.enum(SINK_CATALOG_IDS)).min(1, "must list at least one sink")
 });
 var orderParamsSchema = external_exports.strictObject({
   first: external_exports.string().regex(NAME_RE),

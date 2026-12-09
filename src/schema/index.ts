@@ -27,8 +27,8 @@ const guardParamsSchema = z.strictObject({
 });
 
 const flowParamsSchema = z.strictObject({
-  sources: z.array(z.string().regex(SOURCE_RE)),
-  sinks: z.array(z.enum(SINK_CATALOG_IDS)),
+  sources: z.array(z.string().regex(SOURCE_RE)).min(1, "must list at least one source"),
+  sinks: z.array(z.enum(SINK_CATALOG_IDS)).min(1, "must list at least one sink"),
 });
 
 const orderParamsSchema = z.strictObject({
