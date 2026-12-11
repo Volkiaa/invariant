@@ -14,6 +14,7 @@ function match(overrides: Partial<Match> = {}): Match {
     startLine: 4,
     endLine: 6,
     matchedText: 'router.get("/admin",\n    requireAdmin,\n    handler)',
+    metavariables: {},
     ...overrides,
   };
 }

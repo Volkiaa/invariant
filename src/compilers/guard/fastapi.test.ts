@@ -84,6 +84,157 @@ def e(_=Depends(require_admin)):
     expect(violations).toEqual([]);
   });
 
+  it("counts a parameter annotated with Annotated[..., Depends(guard)] as applied", async () => {
+    const { violations } = await scanSample({
+      "sample.py": `from typing import Annotated
+from fastapi import APIRouter, Depends
+from app.auth import require_admin
+
+router = APIRouter()
+
+
+@router.get("/admin/users")
+def list_users(_: Annotated[str, Depends(require_admin)]):
+    return []
+
+
+@router.get("/public")
+def public():
+    return []
+`,
+    });
+
+    expect(violations).toEqual(["sample.py:13"]);
+  });
+
+  it("counts a parameter annotated with the file's Annotated alias as applied", async () => {
+    const { violations } = await scanSample({
+      "sample.py": `from typing import Annotated
+from fastapi import APIRouter, Depends
+from app.auth import require_admin
+
+router = APIRouter()
+
+CurrentUser = Annotated[str, Depends(require_admin)]
+
+
+@router.get("/admin/users")
+def list_users(user: CurrentUser):
+    return []
+
+
+@router.get("/public")
+def public():
+    return []
+`,
+    });
+
+    expect(violations).toEqual(["sample.py:15"]);
+  });
+
+  it("counts a parameter annotated with an alias from another file as applied", async () => {
+    const { violations } = await scanSample(
+      {
+        "app/api/deps.py": `from typing import Annotated
+from fastapi import Depends
+
+
+def get_current_user():
+    ...
+
+
+CurrentUser = Annotated[object, Depends(get_current_user)]
+`,
+        "app/api/routes/items.py": `from fastapi import APIRouter
+
+from app.api.deps import CurrentUser
+
+router = APIRouter()
+
+
+@router.get("/items")
+def read_items(current_user: CurrentUser):
+    return []
+
+
+@router.get("/public")
+def public():
+    return []
+`,
+      },
+      "get_current_user",
+    );
+
+    expect(violations).toEqual(["app/api/routes/items.py:13"]);
+  });
+
+  it("counts a parameter annotated with an imported module's alias as applied", async () => {
+    const { violations } = await scanSample(
+      {
+        "app/api/deps.py": `from typing import Annotated
+from fastapi import Depends
+
+CurrentUser = Annotated[object, Depends(get_current_user)]
+`,
+        "app/api/routes/items.py": `import app.api.deps as deps
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/items")
+def read_items(user: deps.CurrentUser):
+    return []
+
+
+@router.get("/public")
+def public():
+    return []
+`,
+      },
+      "get_current_user",
+    );
+
+    expect(violations).toEqual(["app/api/routes/items.py:12"]);
+  });
+
+  it("counts a parameter annotated with an alias name whose definitions conflict for neither guard", async () => {
+    const files = {
+      "app/admin.py": `from typing import Annotated
+from fastapi import Depends
+
+CurrentUser = Annotated[object, Depends(require_admin)]
+`,
+      "app/public.py": `from typing import Annotated
+from fastapi import Depends
+
+CurrentUser = Annotated[object, Depends(load_user)]
+`,
+      "app/routes/items.py": `from fastapi import APIRouter
+
+from app.api.deps import CurrentUser
+
+router = APIRouter()
+
+
+@router.get("/items")
+def read_items(current_user: CurrentUser):
+    return []
+
+
+@router.get("/public")
+def public():
+    return []
+`,
+    };
+
+    const admin = await scanSample(files, "require_admin");
+    const user = await scanSample(files, "load_user");
+
+    expect(admin.violations).toEqual(["app/routes/items.py:8", "app/routes/items.py:13"]);
+    expect(user.violations).toEqual(["app/routes/items.py:8", "app/routes/items.py:13"]);
+  });
+
   it("counts a default of Depends(guard) as applied", async () => {
     const { violations } = await scanSample({
       "sample.py": `from fastapi import APIRouter, Depends
@@ -159,7 +310,7 @@ def public():
     expect(violations).toEqual(["app/public.py:6"]);
   });
 
-  it("counts a call in the handler body as applied", async () => {
+  it("does not count a call in the handler body as applied", async () => {
     const { violations } = await scanSample({
       "sample.py": `from fastapi import APIRouter
 from app.auth import require_admin
@@ -179,7 +330,7 @@ def public():
 `,
     });
 
-    expect(violations).toEqual(["sample.py:13"]);
+    expect(violations).toEqual(["sample.py:7", "sample.py:13"]);
   });
 
   it("reports the first decorator of the handler", async () => {
@@ -213,12 +364,6 @@ def list_users(_=Depends(auth.require_admin)):
     return []
 
 
-@router.post("/admin/ban")
-def ban():
-    auth.require_admin()
-    return {}
-
-
 @router.get("/public")
 def public():
     return []
@@ -227,6 +372,6 @@ def public():
       "auth.require_admin",
     );
 
-    expect(violations).toEqual(["sample.py:18"]);
+    expect(violations).toEqual(["sample.py:12"]);
   });
 });

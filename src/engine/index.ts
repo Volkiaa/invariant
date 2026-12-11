@@ -156,6 +156,7 @@ interface OpengrepResult {
   path: string;
   start: { line: number; offset: number };
   end: { line: number; offset: number };
+  extra?: { metavars?: Record<string, { abstract_content?: string }> };
 }
 
 interface OpengrepRun {
@@ -215,9 +216,18 @@ async function toMatches(report: OpengrepReport, root: string): Promise<Match[]>
       startLine: result.start.line,
       endLine: result.end.line,
       matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8"),
+      metavariables: metavariablesOf(result),
     });
   }
   return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
+}
+
+function metavariablesOf(result: OpengrepResult): Record<string, string> {
+  const metavariables: Record<string, string> = {};
+  for (const [name, value] of Object.entries(result.extra?.metavars ?? {})) {
+    if (value.abstract_content !== undefined) metavariables[name] = value.abstract_content;
+  }
+  return metavariables;
 }
 
 function compare(a: string, b: string): number {

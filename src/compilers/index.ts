@@ -1,3 +1,4 @@
+import { aliasesForGuard } from "../extractors/fastapi";
 import type { CompiledInvariant, CompiledRules, Invariant, Language } from "../types";
 import { compileFlow } from "./flow";
 import { compileForbidden } from "./forbidden";
@@ -21,7 +22,7 @@ export function violationRuleId(invariantId: string): string {
   return `${invariantId}.violation`;
 }
 
-function compileParts(invariant: Invariant): CompiledRules {
+function compileParts(invariant: Invariant, aliases: Map<string, string[]>): CompiledRules {
   switch (invariant.kind) {
     case "guard":
       switch (invariant.guard.framework) {
@@ -34,7 +35,7 @@ function compileParts(invariant: Invariant): CompiledRules {
         case "django":
           return compileDjangoGuard(invariant);
         case "fastapi":
-          return compileFastapiGuard(invariant);
+          return compileFastapiGuard(invariant, aliasesForGuard(aliases, invariant.guard.guard));
       }
       break;
     case "flow":
@@ -46,9 +47,9 @@ function compileParts(invariant: Invariant): CompiledRules {
   }
 }
 
-/** Compiles an invariant to its target rule and its violation rule. A pure function. */
-export function compileInvariant(invariant: Invariant): CompiledInvariant {
-  const parts = compileParts(invariant);
+/** Compiles an invariant to its target rule and its violation rule. A pure function of its inputs. */
+export function compileInvariant(invariant: Invariant, aliases: Map<string, string[]>): CompiledInvariant {
+  const parts = compileParts(invariant, aliases);
   const common = {
     languages: OPENGREP_LANGUAGES[invariant.language],
     paths: { include: invariant.scope },
