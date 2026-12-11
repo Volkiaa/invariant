@@ -122,6 +122,8 @@ export interface Match {
   startLine: number;
   endLine: number;
   matchedText: string;
+  /** The abstract content of each metavariable of the rule, keyed by `$NAME`. */
+  metavariables: Record<string, string>;
 }
 
 export interface Violation {

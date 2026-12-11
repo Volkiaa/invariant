@@ -1,6 +1,6 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { REPO_ROOT } from "../compilers/testing";
 import type { Baseline, Invariant } from "../types";
 
@@ -36,6 +36,21 @@ export function adoptExpressApp(): string {
   writeFileSync(join(root, ".invariant", "baseline.json"), '{"version":1,"entries":[]}\n');
   writeFileSync(join(root, ".invariant", "rejected.yml"), "[]\n");
   for (const { invariant } of expressInvariants()) writeInvariant(root, invariant);
+  return root;
+}
+
+/** A temp repo holding `files` and one FastAPI guard invariant in `.invariant/`. */
+export function adoptFastapiApp(files: Record<string, string>, invariant: Invariant): string {
+  const root = mkdtempSync(join(tmpdir(), "invariant-check-"));
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(join(root, dirname(name)), { recursive: true });
+    writeFileSync(join(root, name), content);
+  }
+  mkdirSync(join(root, ".invariant", "invariants"), { recursive: true });
+  writeFileSync(join(root, ".invariant", "config.yml"), CONFIG);
+  writeFileSync(join(root, ".invariant", "baseline.json"), '{"version":1,"entries":[]}\n');
+  writeFileSync(join(root, ".invariant", "rejected.yml"), "[]\n");
+  writeInvariant(root, invariant);
   return root;
 }
 

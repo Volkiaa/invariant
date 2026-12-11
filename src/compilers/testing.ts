@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { scan } from "../engine";
+import { guardAliases } from "../extractors/fastapi";
 import type { Invariant, Match } from "../types";
 import { compileInvariant, targetRuleId, violationRuleId } from "./index";
 
@@ -24,8 +25,9 @@ export async function runCompiledAll(
 }
 
 async function scanCompiled(invariants: Invariant[], root: string): Promise<Match[]> {
+  const aliases = await guardAliases(invariants, root, []);
   const rules = invariants.flatMap((invariant) => {
-    const { target, violation } = compileInvariant(invariant);
+    const { target, violation } = compileInvariant(invariant, aliases);
     return [target, violation];
   });
   return scan({ rules, root });
