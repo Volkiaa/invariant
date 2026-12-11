@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from "node:http";
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { startFakeLlm } from "../../test/harness/fake-llm.mjs";
@@ -8,6 +9,7 @@ import { createProvider } from "./index";
 interface TestServer {
   url: string;
   requests: Record<string, unknown>[];
+  headers: IncomingHttpHeaders[];
   close(): Promise<void>;
 }
 
@@ -19,10 +21,12 @@ afterEach(async () => {
 
 async function startServer(reply: { status: number; body: unknown }): Promise<TestServer> {
   const requests: Record<string, unknown>[] = [];
+  const headers: IncomingHttpHeaders[] = [];
   const server = createServer(async (request, response) => {
     let raw = "";
     for await (const chunk of request) raw += chunk;
     requests.push(JSON.parse(raw));
+    headers.push(request.headers);
     response.writeHead(reply.status, { "content-type": "application/json" });
     response.end(JSON.stringify(reply.body));
   });
@@ -32,6 +36,7 @@ async function startServer(reply: { status: number; body: unknown }): Promise<Te
   return {
     url: `http://127.0.0.1:${address.port}`,
     requests,
+    headers,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -73,6 +78,14 @@ const MESSAGE = {
   stop_reason: "end_turn",
   stop_sequence: null,
   usage: { input_tokens: 12, output_tokens: 3 },
+};
+
+const COMPLETION = {
+  id: "chatcmpl-test",
+  object: "chat.completion",
+  created: 0,
+  model: "gpt-test",
+  choices: [{ index: 0, message: { role: "assistant", content: '{"candidates":[]}' }, finish_reason: "stop" }],
 };
 
 describe("createProvider", () => {
@@ -141,6 +154,33 @@ describe("createProvider", () => {
         ],
       },
     ]);
+  });
+
+  it("openai-compatible: sends the CLI user agent and one session id on every request", async () => {
+    const server = await startServer({ status: 200, body: COMPLETION });
+    closers.push(server.close);
+    const provider = createProvider({ ...OPENAI, base_url: server.url }, { OPENAI_API_KEY: "sk-test" });
+
+    await provider.complete(REQUEST);
+    await provider.complete(REQUEST);
+
+    expect(server.headers[0]?.["user-agent"]).toBe("invariant-cli/0.0.0-dev");
+    expect(server.headers[0]?.["x-opencode-session"]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(server.headers[1]?.["x-opencode-session"]).toBe(server.headers[0]?.["x-opencode-session"]);
+  });
+
+  it("openai-compatible: two providers send different session ids", async () => {
+    const server = await startServer({ status: 200, body: COMPLETION });
+    closers.push(server.close);
+    const first = createProvider({ ...OPENAI, base_url: server.url }, { OPENAI_API_KEY: "sk-test" });
+    const second = createProvider({ ...OPENAI, base_url: server.url }, { OPENAI_API_KEY: "sk-test" });
+
+    await first.complete(REQUEST);
+    await second.complete(REQUEST);
+
+    expect(server.headers[1]?.["x-opencode-session"]).not.toBe(server.headers[0]?.["x-opencode-session"]);
   });
 
   it("openai-compatible: throws on an empty response", async () => {

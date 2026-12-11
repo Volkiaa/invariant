@@ -52800,6 +52800,9 @@ var InvariantFileError = class extends InvariantError {
   field;
 };
 
+// src/version.ts
+var CLI_VERSION = true ? "0.0.0" : "0.0.0-dev";
+
 // src/baseline/index.ts
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -83866,7 +83869,7 @@ function jsonResult(value) {
 function createMcpServer(root) {
   const server = new McpServer({
     name: "invariant",
-    version: true ? "0.0.0" : "0.0.0-dev"
+    version: CLI_VERSION
   });
   const inputSchema = { paths: external_exports.array(external_exports.string()).describe("Paths relative to the repository root") };
   server.registerTool(
@@ -84758,6 +84761,7 @@ import { join as join9 } from "node:path";
 
 // src/llm/index.ts
 init_sdk();
+import { randomUUID as randomUUID3 } from "node:crypto";
 
 // node_modules/.pnpm/openai@7.71.0_undici@6.29.2_zod@4.6.7/node_modules/openai/internal/tslib.mjs
 function __classPrivateFieldSet2(receiver, state2, value, kind, f) {
@@ -110089,7 +110093,12 @@ function anthropicParams(config2, request) {
   };
 }
 function openAiCompatibleProvider(config2, apiKey) {
-  const client = new OpenAI({ apiKey, baseURL: config2.base_url });
+  const client = new OpenAI({
+    apiKey,
+    baseURL: config2.base_url,
+    // OpenCode Go rejects a request without its own session id; other servers ignore the unknown header.
+    defaultHeaders: { "user-agent": `invariant-cli/${CLI_VERSION}`, "x-opencode-session": randomUUID3() }
+  });
   return {
     complete: (request) => completeWith("openai-compatible", apiKey, async () => {
       const completion = await client.chat.completions.create({
@@ -112603,7 +112612,7 @@ function formatStatus(result) {
 
 // src/cli/main.ts
 function buildProgram() {
-  const program2 = new Command().name("invariant").description("Mine, enforce and share your repository's security invariants.").version(true ? "0.0.0" : "0.0.0-dev").exitOverride();
+  const program2 = new Command().name("invariant").description("Mine, enforce and share your repository's security invariants.").version(CLI_VERSION).exitOverride();
   for (const register of [
     registerInit,
     registerCheck,
