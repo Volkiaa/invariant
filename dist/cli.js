@@ -110272,11 +110272,14 @@ function candidateKey(invariant) {
 }
 
 // src/miner/prompt.ts
-var PROMPT_VERSION = 2;
+var PROMPT_VERSION = 3;
+var MIN_TARGETS = 2;
 var SYSTEM_PROMPT = `You mine the security invariants of one repository from a fact index that deterministic extractors
 built from its code. A fact index holds the frameworks, the handlers with the guards and calls inside each one,
 the sinks with the request fields they receive, the models and the call frequencies. An invariant is a rule that
 the code in a scope already follows almost everywhere; the scanner measures the support, so never state it.
+A candidate needs at least ${MIN_TARGETS} targets in its scope: a rule that holds in one place describes one file,
+not a pattern, and the miner drops it.
 
 Return only one JSON object and no prose:
 {"candidates":[{"id":"admin-guard","kind":"guard","language":"js","description":"Admin endpoints must check the admin role.","scope":["src/routes/admin.js"],"guard":{"framework":"express","guard":"requireAdmin"},"rationale":"Every handler but one checks the admin role."}]}
@@ -110435,6 +110438,14 @@ async function mineCandidates(project, candidates) {
         id: invariant.id,
         reason: "stale",
         detail: `no target in ${invariant.scope.join(", ")}`
+      });
+      continue;
+    }
+    if (entry.targets < MIN_TARGETS) {
+      report.dropped.push({
+        id: invariant.id,
+        reason: "few-targets",
+        detail: `${entry.targets} target, at least ${MIN_TARGETS} needed`
       });
       continue;
     }

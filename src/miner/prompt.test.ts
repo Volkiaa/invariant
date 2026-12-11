@@ -8,4 +8,8 @@ describe("SYSTEM_PROMPT", () => {
     expect(SYSTEM_PROMPT).toContain(HTTP_METHODS.join(", "));
     expect(SYSTEM_PROMPT).toContain("Do not set methods for django");
   });
+
+  it("requires at least 2 targets in a scope", () => {
+    expect(SYSTEM_PROMPT).toContain("A candidate needs at least 2 targets in its scope");
+  });
 });

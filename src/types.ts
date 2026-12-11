@@ -248,7 +248,7 @@ export interface MinedCandidate {
   outliers: Outlier[];
 }
 
-export type DropReason = "invalid" | "stale" | "low-support";
+export type DropReason = "invalid" | "stale" | "few-targets" | "low-support";
 
 export interface MiningReport {
   prompt_version: number;

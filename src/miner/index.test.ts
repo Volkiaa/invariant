@@ -95,7 +95,7 @@ describe("mine", () => {
       for (const candidate of recording("express-app").good) {
         expect(parseYaml(readFileSync(candidateFile(root, candidate.id), "utf8"))).toEqual(withoutRationale(candidate));
       }
-      expect(report.prompt_version).toBe(2);
+      expect(report.prompt_version).toBe(3);
       expect(report.candidates.map((candidate) => candidate.id).sort()).toEqual(
         expected.invariants.map((entry) => entry.invariant.id).sort(),
       );
@@ -130,6 +130,38 @@ describe("mine", () => {
       for (const id of ["bad-name", "ghost-forbidden", "superuser-guard"]) {
         expect(existsSync(candidateFile(root, id))).toBe(false);
       }
+    });
+  });
+
+  it("drops a candidate with 1 target and keeps one with exactly 2", async () => {
+    const candidates = ["one-file", "two-files", "no-file"].map((id) => ({
+      id,
+      kind: "forbidden",
+      language: "js",
+      description: "Nothing calls eval.",
+      scope:
+        id === "one-file"
+          ? ["src/routes/one.js"]
+          : id === "two-files"
+            ? ["src/routes/one.js", "src/routes/two.js"]
+            : ["src/routes/missing/**"],
+      forbidden: { call: "eval" },
+      rationale: "Observed in the code.",
+    }));
+    await withLlm([JSON.stringify({ candidates })], async (llm) => {
+      const root = tempRoot(llm);
+      for (const file of ["one.js", "two.js"]) {
+        writeFileSync(join(root, "src", "routes", file), `export const value = "${file}";\n`);
+      }
+
+      const report = await mine({ root });
+
+      expect(report.dropped).toEqual([
+        { id: "no-file", reason: "stale", detail: "no target in src/routes/missing/**" },
+        { id: "one-file", reason: "few-targets", detail: "1 target, at least 2 needed" },
+      ]);
+      expect(report.candidates).toEqual([{ id: "two-files", kind: "forbidden", targets: 2, holding: 2, outliers: [] }]);
+      expect(candidateIds(root)).toEqual(["two-files.yml"]);
     });
   });
 

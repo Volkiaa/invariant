@@ -279,7 +279,7 @@ Only `mine` reads the user config. An invalid user config makes `mine` exit `2` 
 
 `mine` turns the code into a fact index, asks the LLM for candidates, and measures each candidate with Opengrep, so the support and the outliers never come from the LLM. The pipeline is: facts, redact, LLM, candidate validation, compile and scan, drop, write `.invariant/candidates/<id>.yml`.
 
-A candidate is dropped with a reason: `invalid` when it does not match the invariant schema or its guard cannot compile, `stale` when its scope matches zero targets, and `low-support` when `holding/targets` is below `mining.min_support` (`0.8` by default). Candidates whose id or shape is in `.invariant/rejected.yml`, or that already exist as an invariant, are skipped and counted. `--dry-run` prints the request instead of sending it.
+A candidate is dropped with a reason: `invalid` when it does not match the invariant schema or its guard cannot compile, `stale` when its scope matches zero targets, `few-targets` when its scope matches only 1 target, and `low-support` when `holding/targets` is below `mining.min_support` (`0.8` by default). A rule that holds in one place describes one file, not a pattern. Candidates whose id or shape is in `.invariant/rejected.yml`, or that already exist as an invariant, are skipped and counted. `--dry-run` prints the request instead of sending it.
 
 ### What the LLM receives
 
