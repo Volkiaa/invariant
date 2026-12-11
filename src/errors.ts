@@ -20,7 +20,3 @@ export class InvariantFileError extends InvariantError {
     this.name = "InvariantFileError";
   }
 }
-
-export function notImplemented(what: string): InvariantError {
-  return new InvariantError(`${what} is not implemented yet`);
-}
