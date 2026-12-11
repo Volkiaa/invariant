@@ -24,12 +24,17 @@ const EXTRACTORS: Record<Framework, Extractor> = {
 /** Runs the extractors of the detected frameworks and merges their facts, sorted by file then line. */
 export async function buildFactIndex(root: string): Promise<FactIndex> {
   const { config } = loadProject(root);
-  const frameworks = detectFrameworks(root);
+  const { frameworks, dependencyFiles } = detectFrameworks(root, config.exclude);
+  if (frameworks.length === 0) process.stderr.write(noFrameworkWarning(dependencyFiles));
   const partials = await Promise.all([
     ...frameworks.map((framework) => EXTRACTORS[framework](root, config.exclude)),
     extractCommon(root, config.exclude),
   ]);
   return mergeFactIndexes(frameworks, partials);
+}
+
+function noFrameworkWarning(dependencyFiles: string[]): string {
+  return `invariant: no framework found; dependency files read: ${dependencyFiles.join(", ") || "none"}\n`;
 }
 
 export function mergeFactIndexes(frameworks: Framework[], partials: PartialFactIndex[]): FactIndex {
