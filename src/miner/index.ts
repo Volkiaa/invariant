@@ -20,7 +20,7 @@ import type {
   Outlier,
   Project,
 } from "../types";
-import { PROMPT_VERSION, SYSTEM_PROMPT } from "./prompt";
+import { MIN_TARGETS, PROMPT_VERSION, SYSTEM_PROMPT } from "./prompt";
 import { parseCandidateResponse } from "./response";
 
 export interface MineRequest extends CompletionRequest {
@@ -106,6 +106,14 @@ async function mineCandidates(project: Project, candidates: Candidate[]): Promis
         id: invariant.id,
         reason: "stale",
         detail: `no target in ${invariant.scope.join(", ")}`,
+      });
+      continue;
+    }
+    if (entry.targets < MIN_TARGETS) {
+      report.dropped.push({
+        id: invariant.id,
+        reason: "few-targets",
+        detail: `${entry.targets} target, at least ${MIN_TARGETS} needed`,
       });
       continue;
     }

@@ -79,7 +79,7 @@ Each scenario runs on a temporary git copy of a fixture (without `expected.json`
 
 **Candidate response schema** (the LLM must return only this JSON): `{"candidates": [<invariant without severity and owner> + {"rationale": string}]}`, with at most 50 candidates. The system prompt holds the schema, the 4 kinds, the sink catalog and the rule that names come from the fact index. The prompt text is a versioned constant, and its version is in the report.
 
-**Mining pipeline**: facts → redact → LLM (temperature 0) → zod validation (one retry) → M1 schema validation of each candidate (`invalid` on failure) → compile and `runCheck` on the candidate → drop `stale` (zero targets) and `low-support` → drop rejected and existing ids and keys → write `.invariant/candidates/<id>.yml`. The report:
+**Mining pipeline**: facts → redact → LLM (temperature 0) → zod validation (one retry) → M1 schema validation of each candidate (`invalid` on failure) → compile and `runCheck` on the candidate → drop `stale` (zero targets), `few-targets` (one target) and `low-support` → drop rejected and existing ids and keys → write `.invariant/candidates/<id>.yml`. The report:
 
 ```json
 { "prompt_version": 1, "candidates": [{ "id": "admin-guard", "kind": "guard", "targets": 4, "holding": 3, "outliers": [{ "file": "src/routes/admin.js", "line": 22 }] }],
