@@ -51,6 +51,22 @@ describe("runCompileCommand", () => {
     expect(stdout.join("")).not.toMatch(/[&*]a\d\b/);
   });
 
+  it("prints a guard restricted to the listed methods", async () => {
+    writeAdminGuard(
+      ADMIN_GUARD.replace(
+        "guard: { framework: express, guard: requireAdmin }",
+        "guard: { framework: express, guard: requireAdmin, methods: [POST] }",
+      ),
+    );
+
+    expect(await runCompileCommand(root, "admin-guard")).toBe(0);
+
+    const doc = parseYaml(stdout.join(""));
+    expect(doc.rules[0].patterns).toContainEqual({
+      "metavariable-regex": { metavariable: "$METHOD", regex: "^(post)$" },
+    });
+  });
+
   it("throws for an id that no invariant file declares", async () => {
     writeAdminGuard();
 

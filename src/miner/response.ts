@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type Candidate, FRAMEWORKS, LANGUAGES, SINK_CATALOG_IDS } from "../types";
+import { type Candidate, FRAMEWORKS, HTTP_METHODS, LANGUAGES, SINK_CATALOG_IDS } from "../types";
 
 const MAX_CANDIDATES = 50;
 
@@ -15,7 +15,11 @@ const candidateSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...candidateFields,
     kind: z.literal("guard"),
-    guard: z.strictObject({ framework: z.enum(FRAMEWORKS), guard: z.string() }),
+    guard: z.strictObject({
+      framework: z.enum(FRAMEWORKS),
+      guard: z.string(),
+      methods: z.array(z.enum(HTTP_METHODS)).optional(),
+    }),
   }),
   z.strictObject({
     ...candidateFields,

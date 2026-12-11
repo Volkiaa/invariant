@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { GuardInvariant } from "../../types";
+import type { GuardInvariant, HttpMethod } from "../../types";
 import { fixtureInvariant, markerLocation, runCompiled } from "../testing";
 import { compileFastifyGuard } from "./fastify";
 
-function guardInvariant(guard: string): GuardInvariant {
+function guardInvariant(guard: string, methods?: HttpMethod[]): GuardInvariant {
   return {
     id: "admin-guard",
     kind: "guard",
@@ -14,20 +14,36 @@ function guardInvariant(guard: string): GuardInvariant {
     description: "Admin endpoints must check the admin role.",
     scope: ["*.js"],
     severity: "block",
-    guard: { framework: "fastify", guard },
+    guard: { framework: "fastify", guard, ...(methods === undefined ? {} : { methods }) },
   };
 }
 
-async function sample(files: Record<string, string>, guard = "requireAdmin") {
+async function sample(files: Record<string, string>, guard = "requireAdmin", methods?: HttpMethod[]) {
   const root = mkdtempSync(join(tmpdir(), "invariant-fastify-"));
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
   }
-  return await runCompiled(guardInvariant(guard), root);
+  return await runCompiled(guardInvariant(guard, methods), root);
 }
 
 describe("compileFastifyGuard", () => {
+  it("limits the targets to the listed methods", async () => {
+    const { targets, violations } = await sample(
+      {
+        "app.js": `fastify.post("/guarded", { preHandler: requireAdmin }, handler);
+fastify.post("/unguarded", handler);
+fastify.get("/read", handler);
+`,
+      },
+      "requireAdmin",
+      ["POST"],
+    );
+
+    expect(targets).toHaveLength(2);
+    expect(violations.map(({ file, startLine }) => ({ file, startLine }))).toEqual([{ file: "app.js", startLine: 2 }]);
+  });
+
   it("reports the unguarded handler of the fixture as the only violation", async () => {
     const fixture = fixtureInvariant("fastify-app", "guard");
 
@@ -113,6 +129,38 @@ fastify.get("/y", async () => "y");
     });
 
     expect(violations.map(({ file, startLine }) => ({ file, startLine }))).toEqual([{ file: "app.js", startLine: 5 }]);
+  });
+
+  it("limits a route object to the listed methods", async () => {
+    const { targets, violations } = await sample(
+      {
+        "app.js": `fastify.route({ method: "POST", url: "/guarded", preHandler: requireAdmin, handler: async () => "x" });
+fastify.route({ method: "POST", url: "/unguarded", handler: async () => "y" });
+fastify.route({ method: "GET", url: "/read", handler: async () => "z" });
+`,
+      },
+      "requireAdmin",
+      ["POST"],
+    );
+
+    expect(targets).toHaveLength(2);
+    expect(violations.map(({ file, startLine }) => ({ file, startLine }))).toEqual([{ file: "app.js", startLine: 2 }]);
+  });
+
+  it("keeps a route with computed options as a target when methods are listed", async () => {
+    const { targets, violations } = await sample(
+      {
+        "app.js": `fastify.post("/guarded", { preHandler: requireAdmin }, async () => "x");
+fastify.route(makeWriteRoute());
+fastify.route({ method: method, url: "/dynamic", handler: async () => "y" });
+`,
+      },
+      "requireAdmin",
+      ["POST"],
+    );
+
+    expect(targets).toHaveLength(3);
+    expect(violations.map(({ startLine }) => startLine)).toEqual([2, 3]);
   });
 
   it("counts a guarded fastify.route as applied", async () => {

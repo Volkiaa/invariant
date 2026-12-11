@@ -62,11 +62,11 @@ invariant check --changed
 | `--update-baseline <ids...>` | Write the current violations of these invariants, and only these, to `.invariant/baseline.json`. It exits `0`, or `2` for an unknown id. |
 | `--changed` | Scan only the files that differ from `HEAD`. The scan is partial: it writes a notice to stderr and does not report stale invariants. CI runs the full scan. |
 
-The JSON output holds `scan` (`full` or `partial`), `result` (`pass` or `fail`), the `invariants` with `id`, `kind`, `severity`, `status` (`ok`, `violated` or `stale`), `targets`, `holding` and `description`, the `violations` with `invariant`, `file`, `line`, `fingerprint`, `severity` and `baselined`, and the `resolved_baseline`.
+The JSON output holds `scan` (`full` or `partial`), `result` (`pass` or `fail`), the `invariants` with `id`, `kind`, `severity`, `status` (`ok`, `violated` or `stale`), `targets`, `holding`, `description` and, for a guard, `guard` with its `framework`, `guard` name and `methods`, the `violations` with `invariant`, `file`, `line`, `fingerprint`, `severity` and `baselined`, and the `resolved_baseline`.
 
 ### `invariant status`
 
-Prints one line per invariant with its severity, its status, its support (`holding/targets`) and its description. Each baseline entry follows on its own line. `status --json` prints the same fields plus a `baseline` list of `{file, line, fingerprint}`.
+Prints one line per invariant with its severity, its status, its support (`holding/targets`) and its description. A guard line also shows its framework, guard name and methods. Each baseline entry follows on its own line. `status --json` prints the same fields plus a `baseline` list of `{file, line, fingerprint}`.
 
 `status` exits `0` even when `check` would fail. It exits `2` on an error, for example an invalid file.
 
@@ -115,7 +115,7 @@ Without a flag, `review` shows each candidate: its description, its YAML, its su
 
 ### `invariant export-agents`
 
-Writes the invariants into an agent file, between the markers `<!-- invariant:start -->` and `<!-- invariant:end -->`, and prints the file it wrote. Each invariant lists its id, kind, severity, scope and description, sorted by id, with the instruction to run `invariant check --changed` before a commit. The section holds no timestamp, so a second run changes nothing.
+Writes the invariants into an agent file, between the markers `<!-- invariant:start -->` and `<!-- invariant:end -->`, and prints the file it wrote. Each invariant lists its id, kind, severity, scope and description, sorted by id, with the instruction to run `invariant check --changed` before a commit. A guard also lists its framework, guard name and methods. The section holds no timestamp, so a second run changes nothing.
 
 ```sh
 invariant export-agents
@@ -134,7 +134,7 @@ Starts an MCP server on stdio with two read-only tools. Both take one input, `pa
 
 | Tool | Result |
 |---|---|
-| `invariants_for_files` | The invariants whose scope matches at least one path, after `exclude`. Each entry has `id`, `kind`, `severity`, `description`, `scope` and `paths`, the requested paths it applies to. |
+| `invariants_for_files` | The invariants whose scope matches at least one path, after `exclude`. Each entry has `id`, `kind`, `severity`, `description`, `scope` and `paths`, the requested paths it applies to, and for a guard its `guard` params. |
 | `check_files` | The `invariant check --json` result for these files, with `"scan": "partial"`. It reports no stale invariants. |
 
 The server refuses a path outside the repository, and the error result names the path. It exits `2` when the current directory has no valid `.invariant/`.
@@ -156,7 +156,7 @@ An invariant is one file in `.invariant/invariants/`, named `<id>.yml`. Every fi
 
 The names in `guard`, `first`, `then` and `call` are dotted identifiers: `^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$`. Field names in `flow.sources` are `^[A-Za-z_][A-Za-z0-9_]*$`. Sinks are ids of the Flow sink catalog. An invariant file comes from a pull request, so an invalid name exits `2` before Opengrep runs.
 
-A guard needs one framework: `express`, `fastify`, `nextjs`, `django` or `fastapi`.
+A guard needs one framework: `express`, `fastify`, `nextjs`, `django` or `fastapi`. Its optional `methods` list limits the targets to handlers of those HTTP methods: one or more of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS`, with no repeats. Omit `methods` to cover every handler of the framework in scope. Django rejects `methods`, because a view without a method decorator has no HTTP method in Opengrep.
 
 ### Guard
 
@@ -170,6 +170,18 @@ description: Admin endpoints must check the admin role.
 scope: ["src/routes/admin.js"]
 severity: block
 guard: { framework: express, guard: requireAdmin }
+```
+
+Use `methods` when the handlers in one file differ by method, so the write routes need the guard and the read routes do not:
+
+```yaml
+id: article-write-auth
+kind: guard
+language: js
+description: Article write routes must require authentication.
+scope: ["src/controllers/article.controller.ts"]
+severity: block
+guard: { framework: express, guard: auth.required, methods: [POST, PUT, PATCH, DELETE] }
 ```
 
 ### Flow
@@ -267,7 +279,7 @@ Only `mine` reads the user config. An invalid user config makes `mine` exit `2` 
 
 `mine` turns the code into a fact index, asks the LLM for candidates, and measures each candidate with Opengrep, so the support and the outliers never come from the LLM. The pipeline is: facts, redact, LLM, candidate validation, compile and scan, drop, write `.invariant/candidates/<id>.yml`.
 
-A candidate is dropped with a reason: `invalid` when it does not match the invariant schema, `stale` when its scope matches zero targets, and `low-support` when `holding/targets` is below `mining.min_support` (`0.8` by default). Candidates whose id or shape is in `.invariant/rejected.yml`, or that already exist as an invariant, are skipped and counted. `--dry-run` prints the request instead of sending it.
+A candidate is dropped with a reason: `invalid` when it does not match the invariant schema or its guard cannot compile, `stale` when its scope matches zero targets, and `low-support` when `holding/targets` is below `mining.min_support` (`0.8` by default). Candidates whose id or shape is in `.invariant/rejected.yml`, or that already exist as an invariant, are skipped and counted. `--dry-run` prints the request instead of sending it.
 
 ### What the LLM receives
 

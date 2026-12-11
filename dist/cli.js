@@ -72617,6 +72617,7 @@ var LANGUAGES = ["js", "python"];
 var SEVERITIES = ["block", "warn"];
 var FRAMEWORKS = ["express", "fastify", "nextjs", "django", "fastapi"];
 var SINK_CATALOG_IDS = ["log", "http-response", "analytics", "error-report"];
+var HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 // src/schema/index.ts
 var ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
@@ -72624,7 +72625,11 @@ var NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/;
 var SOURCE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var guardParamsSchema = external_exports.strictObject({
   framework: external_exports.enum(FRAMEWORKS),
-  guard: external_exports.string().regex(NAME_RE)
+  guard: external_exports.string().regex(NAME_RE),
+  methods: external_exports.array(external_exports.enum(HTTP_METHODS)).min(1, "must list at least one method").refine((methods) => new Set(methods).size === methods.length, "must not repeat a method").optional()
+}).refine((guard) => guard.framework !== "django" || guard.methods === void 0, {
+  path: ["methods"],
+  message: "is not supported for django; a view without a method decorator has no method in Opengrep"
 });
 var flowParamsSchema = external_exports.strictObject({
   sources: external_exports.array(external_exports.string().regex(SOURCE_RE)).min(1, "must list at least one source"),
@@ -73482,13 +73487,23 @@ def $DECORATOR_CALL($...DECORATOR_CALL_ARGS):
   };
 }
 
+// src/compilers/guard/methods.ts
+function lowerMethodRegex(methods, defaults3) {
+  return `^(${(methods ?? defaults3).map((method) => method.toLowerCase()).join("|")})$`;
+}
+
 // src/compilers/guard/express.ts
-var ROUTE_METHODS2 = "get|post|put|patch|delete";
+var ROUTE_METHODS2 = ["get", "post", "put", "patch", "delete"];
 function compileExpressGuard(invariant) {
   const guard = invariant.guard.guard;
   const routes = [
     { pattern: "$ROUTE.$METHOD($PATH, $HANDLER, ...)" },
-    { "metavariable-regex": { metavariable: "$METHOD", regex: `^(${ROUTE_METHODS2})$` } }
+    {
+      "metavariable-regex": {
+        metavariable: "$METHOD",
+        regex: lowerMethodRegex(invariant.guard.methods, ROUTE_METHODS2)
+      }
+    }
   ];
   const handlerCall = `$ROUTE.$METHOD(..., (...) => {
   ...
@@ -73512,7 +73527,7 @@ $APP.use(..., ${guard}, ...)
 }
 
 // src/compilers/guard/fastapi.ts
-var ROUTE_METHODS3 = "^(get|post|put|patch|delete)$";
+var ROUTE_METHODS3 = ["get", "post", "put", "patch", "delete"];
 function compileFastapiGuard(invariant, aliases) {
   const { guard } = invariant.guard;
   const routeDecorator = "@$ROUTER.$METHOD(...)";
@@ -73520,7 +73535,12 @@ function compileFastapiGuard(invariant, aliases) {
     { pattern: `${routeDecorator}
 def $HANDLER(...):
   ...` },
-    { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS3 } }
+    {
+      "metavariable-regex": {
+        metavariable: "$METHOD",
+        regex: lowerMethodRegex(invariant.guard.methods, ROUTE_METHODS3)
+      }
+    }
   ];
   const aliasPatterns = aliases.flatMap((alias) => [
     { "pattern-not": `${routeDecorator}
@@ -73559,18 +73579,39 @@ APIRouter(..., dependencies=[..., Depends(${guard}), ...], ...)
 }
 
 // src/compilers/guard/fastify.ts
-var ROUTE_METHOD = "^(get|post|put|patch|delete|head|options|all)$";
+var ROUTE_METHODS4 = ["get", "post", "put", "patch", "delete", "head", "options", "all"];
 var HOOK_EVENTS = ["preHandler", "onRequest"];
-function routeRegistrationPatterns() {
-  return [
+function routeMethods(methods) {
+  return methods === void 0 ? ROUTE_METHODS4 : [...methods.map((method) => method.toLowerCase()), "all"];
+}
+function routeRegistrationPatterns(methods) {
+  const patterns = [
     {
       patterns: [
         { pattern: "$FASTIFY.$METHOD($PATH, $HANDLER, ...)" },
-        { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHOD } }
+        {
+          "metavariable-regex": {
+            metavariable: "$METHOD",
+            regex: `^(${routeMethods(methods).join("|")})$`
+          }
+        }
       ]
-    },
-    { pattern: "$FASTIFY.route(...)" }
+    }
   ];
+  patterns.push(routeCallPattern(methods));
+  return patterns;
+}
+function routeCallPattern(methods) {
+  const excluded = methods === void 0 ? [] : HTTP_METHODS.filter((method) => !methods.includes(method));
+  return {
+    patterns: [
+      { pattern: "$FASTIFY.route(...)" },
+      ...excluded.flatMap((method) => [
+        { "pattern-not": `$FASTIFY.route({ ..., method: "${method}", ... })` },
+        { "pattern-not": `$FASTIFY.route({ ..., method: '${method}', ... })` }
+      ])
+    ]
+  };
 }
 function guardAppliedPatterns(guard) {
   const guardCall = { pattern: `${guard}(...)` };
@@ -73618,12 +73659,12 @@ function routesAfterHook(event, guard) {
   }));
 }
 function compileFastifyGuard(invariant) {
-  const { guard } = invariant.guard;
+  const { guard, methods } = invariant.guard;
   return {
-    targetRule: { "pattern-either": routeRegistrationPatterns() },
+    targetRule: { "pattern-either": routeRegistrationPatterns(methods) },
     violationRule: {
       patterns: [
-        { "pattern-either": routeRegistrationPatterns() },
+        { "pattern-either": routeRegistrationPatterns(methods) },
         ...HOOK_EVENTS.flatMap((event) => routesAfterHook(event, guard)),
         ...guardAppliedPatterns(guard).map((applied) => ({ "pattern-not": applied }))
       ]
@@ -73632,7 +73673,7 @@ function compileFastifyGuard(invariant) {
 }
 
 // src/compilers/guard/nextjs.ts
-var HANDLER_METHODS = "^(GET|POST|PUT|PATCH|DELETE)$";
+var HANDLER_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 var HANDLER_PATTERNS = [
   "export async function $METHOD($...ARGS) { ... }",
   "export function $METHOD($...ARGS) { ... }",
@@ -73652,10 +73693,17 @@ function routeFileGlobs(scope) {
   });
   return [...new Set(globs)];
 }
-var HANDLER_MATCH = [
-  { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
-  { "metavariable-regex": { metavariable: "$METHOD", regex: HANDLER_METHODS } }
-];
+function handlerMatch(methods) {
+  return [
+    { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
+    {
+      "metavariable-regex": {
+        metavariable: "$METHOD",
+        regex: `^(${(methods ?? HANDLER_METHODS).join("|")})$`
+      }
+    }
+  ];
+}
 function guardShapes(guard) {
   return [
     `export async function $METHOD($...ARGS) {
@@ -73685,8 +73733,8 @@ function guardShapes(guard) {
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function violationPatterns(guard) {
-  const patterns = [...HANDLER_MATCH];
+function violationPatterns(guard, methods) {
+  const patterns = [...handlerMatch(methods)];
   if (guard.includes("$")) {
     patterns.push({ "pattern-not-regex": `(?<![A-Za-z0-9_$.])${escapeRegExp(guard)}\\s*\\(` });
   } else {
@@ -73696,9 +73744,10 @@ function violationPatterns(guard) {
 }
 function compileNextjsGuard(invariant) {
   const paths = { include: routeFileGlobs(invariant.scope) };
+  const { guard, methods } = invariant.guard;
   return {
-    targetRule: { paths, patterns: HANDLER_MATCH },
-    violationRule: { paths, ...violationPatterns(invariant.guard.guard) }
+    targetRule: { paths, patterns: handlerMatch(methods) },
+    violationRule: { paths, ...violationPatterns(guard, methods) }
   };
 }
 
@@ -73871,7 +73920,8 @@ async function checkProject(project, options) {
       status,
       targets,
       holding: Math.max(0, targets - found.length),
-      description: invariant.description
+      description: invariant.description,
+      ...invariant.kind === "guard" ? { guard: invariant.guard } : {}
     };
   });
   const classified = classify(unclassified, project.baseline, {
@@ -73917,6 +73967,12 @@ function selectInvariants(available, options) {
 }
 function byInvariantId(a, b) {
   return compareText(a.id, b.id);
+}
+
+// src/guard.ts
+function formatGuard(guard) {
+  const methods = guard.methods === void 0 ? "" : ` (methods: ${guard.methods.join(", ")})`;
+  return `${guard.framework} ${guard.guard}${methods}`;
 }
 
 // src/cli/output.ts
@@ -73974,7 +74030,7 @@ function formatCheck(result) {
   }
   const lines = result.invariants.flatMap(
     (invariant) => (byInvariant.get(invariant.id) ?? []).map(
-      (violation) => `${violation.file}:${violation.line} ${violation.invariant} [${violation.severity}] ${invariant.description}`
+      (violation) => `${violation.file}:${violation.line} ${violation.invariant} [${violation.severity}] ${invariant.description}${invariant.guard === void 0 ? "" : ` (guard: ${formatGuard(invariant.guard)})`}`
     )
   );
   lines.push(`Baselined: ${result.violations.filter((violation) => violation.baselined).length}`);
@@ -74023,6 +74079,7 @@ function renderSection(invariants) {
       `- severity: ${invariant.severity}`,
       `- scope: ${invariant.scope.map((scope) => `\`${scope}\``).join(", ")}`,
       `- description: ${invariant.description}`,
+      ...invariant.kind === "guard" ? [`- guard: ${formatGuard(invariant.guard)}`] : [],
       ""
     );
   }
@@ -83823,7 +83880,17 @@ function invariantsForFiles(project, files) {
     const matching = files.filter((file2) => matchesScope(file2, invariant.scope, project.config.exclude));
     if (matching.length === 0) return [];
     const { id, kind, severity, description, scope } = invariant;
-    return [{ id, kind, severity, description, scope, paths: matching }];
+    return [
+      {
+        id,
+        kind,
+        severity,
+        description,
+        scope,
+        paths: matching,
+        ...invariant.kind === "guard" ? { guard: invariant.guard } : {}
+      }
+    ];
   });
 }
 function resolveFiles(root, files) {
@@ -84334,7 +84401,7 @@ function dedupe(values) {
 
 // src/extractors/fastify.ts
 var LANGUAGE = ["javascript", "typescript"];
-var HTTP_METHODS = "^(get|post|put|patch|delete|head|options|all)$";
+var HTTP_METHODS2 = "^(get|post|put|patch|delete|head|options|all)$";
 var IDENTIFIER = "^[A-Za-z_$][A-Za-z0-9_$]*$";
 var QUOTED_PATH = "^[\"'`]/";
 var GUARD_HOOKS = ["preHandler", "onRequest"];
@@ -84347,7 +84414,7 @@ var RULE_PACK3 = [
     languages: LANGUAGE,
     patterns: [
       { pattern: "$APP.$METHOD($PATH, ...)" },
-      { "metavariable-regex": { metavariable: "$METHOD", regex: HTTP_METHODS } },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: HTTP_METHODS2 } },
       { "metavariable-regex": { metavariable: "$APP", regex: IDENTIFIER } },
       { "metavariable-regex": { metavariable: "$PATH", regex: QUOTED_PATH } }
     ]
@@ -110186,7 +110253,10 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 function paramsOf(invariant) {
-  if (invariant.kind === "guard") return invariant.guard;
+  if (invariant.kind === "guard") {
+    const { methods } = invariant.guard;
+    return methods === void 0 ? invariant.guard : { ...invariant.guard, methods: [...methods].sort(compareText) };
+  }
   if (invariant.kind === "flow") return invariant.flow;
   if (invariant.kind === "order") return invariant.order;
   return invariant.forbidden;
@@ -110202,7 +110272,7 @@ function candidateKey(invariant) {
 }
 
 // src/miner/prompt.ts
-var PROMPT_VERSION = 1;
+var PROMPT_VERSION = 2;
 var SYSTEM_PROMPT = `You mine the security invariants of one repository from a fact index that deterministic extractors
 built from its code. A fact index holds the frameworks, the handlers with the guards and calls inside each one,
 the sinks with the request fields they receive, the models and the call frequencies. An invariant is a rule that
@@ -110214,7 +110284,12 @@ Return only one JSON object and no prose:
 Every candidate has id, kind, language, description, scope, rationale and exactly one params block named after
 its kind, and it has no severity and no owner:
 - kind is one of ${KINDS.join(", ")}; language is one of ${LANGUAGES.join(", ")}
-- guard params: {"framework": one of ${FRAMEWORKS.join(", ")}, "guard": <name of the guard>}
+- guard params: {"framework": one of ${FRAMEWORKS.join(", ")}, "guard": <name of the guard>,
+  "methods": [<optional HTTP method>]}
+- guard.methods limits the invariant to handlers of those methods: one or more of ${HTTP_METHODS.join(", ")}.
+  Omit it when every handler in the scope uses the same guard. Add it when the handlers in one scope differ
+  by method, as the write routes of a controller differ from its read routes. Do not set methods for django:
+  a Django view without a method decorator has no method in Opengrep.
 - flow params: {"sources": [<request field>], "sinks": [<sink catalog id>]}, where a sink catalog id is one of
   ${SINK_CATALOG_IDS.join(", ")}
 - order params: {"first": <callee>, "then": <callee>}
@@ -110242,7 +110317,11 @@ var candidateSchema = external_exports.discriminatedUnion("kind", [
   external_exports.strictObject({
     ...candidateFields,
     kind: external_exports.literal("guard"),
-    guard: external_exports.strictObject({ framework: external_exports.enum(FRAMEWORKS), guard: external_exports.string() })
+    guard: external_exports.strictObject({
+      framework: external_exports.enum(FRAMEWORKS),
+      guard: external_exports.string(),
+      methods: external_exports.array(external_exports.enum(HTTP_METHODS)).optional()
+    })
   }),
   external_exports.strictObject({
     ...candidateFields,
@@ -112600,7 +112679,7 @@ function formatStatus(result) {
   const lines = [];
   for (const invariant of result.invariants) {
     lines.push(
-      `${invariant.id} [${invariant.severity}] ${invariant.status} ${invariant.holding}/${invariant.targets} ${invariant.description}`
+      `${invariant.id} [${invariant.severity}] ${invariant.status} ${invariant.holding}/${invariant.targets} ${invariant.description}${invariant.guard === void 0 ? "" : ` (guard: ${formatGuard(invariant.guard)})`}`
     );
     for (const entry of invariant.baseline) {
       lines.push(`  baseline ${entry.file}:${entry.line} ${entry.fingerprint}`);

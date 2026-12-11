@@ -95,7 +95,7 @@ describe("mine", () => {
       for (const candidate of recording("express-app").good) {
         expect(parseYaml(readFileSync(candidateFile(root, candidate.id), "utf8"))).toEqual(withoutRationale(candidate));
       }
-      expect(report.prompt_version).toBe(1);
+      expect(report.prompt_version).toBe(2);
       expect(report.candidates.map((candidate) => candidate.id).sort()).toEqual(
         expected.invariants.map((entry) => entry.invariant.id).sort(),
       );
@@ -130,6 +130,58 @@ describe("mine", () => {
       for (const id of ["bad-name", "ghost-forbidden", "superuser-guard"]) {
         expect(existsSync(candidateFile(root, id))).toBe(false);
       }
+    });
+  });
+
+  it("drops a guard candidate with an empty methods list and keeps the others", async () => {
+    const response = JSON.parse(recordedCandidates(expectedFixture("express-app")).content);
+    response.candidates.push({
+      id: "empty-methods-auth",
+      kind: "guard",
+      language: "js",
+      description: "Writes must check the admin role.",
+      scope: ["**/*.js"],
+      guard: { framework: "express", guard: "requireAdmin", methods: [] },
+      rationale: "The write routes check the admin role.",
+    });
+
+    await withLlm([JSON.stringify(response)], async (llm) => {
+      const report = await mine({ root: tempRoot(llm) });
+
+      expect(report.candidates.length).toBeGreaterThan(0);
+      expect(report.dropped).toContainEqual(expect.objectContaining({ id: "empty-methods-auth", reason: "invalid" }));
+    });
+  });
+
+  it("drops a django candidate with methods as invalid", async () => {
+    const response = JSON.stringify({
+      candidates: [
+        {
+          id: "django-write-auth",
+          kind: "guard",
+          language: "python",
+          description: "Admin writes must check the admin role.",
+          scope: ["**/*.py"],
+          guard: { framework: "django", guard: "require_admin", methods: ["POST"] },
+          rationale: "The write views check the admin role.",
+        },
+      ],
+    });
+
+    await withLlm([response], async (llm) => {
+      const root = tempRoot(llm);
+
+      const report = await mine({ root });
+
+      expect(report.candidates).toEqual([]);
+      expect(report.dropped).toEqual([
+        {
+          id: "django-write-auth",
+          reason: "invalid",
+          detail: expect.stringContaining("is not supported for django"),
+        },
+      ]);
+      expect(existsSync(candidateFile(root, "django-write-auth"))).toBe(false);
     });
   });
 

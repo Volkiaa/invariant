@@ -7,7 +7,7 @@ import { runCheck } from "../checker";
 import { InvariantError } from "../errors";
 import { loadProject } from "../schema";
 import { matchesScope } from "../scope";
-import type { Invariant, Project } from "../types";
+import type { GuardParams, Invariant, Project } from "../types";
 import { CLI_VERSION } from "../version";
 
 export interface InvariantsForFiles {
@@ -18,6 +18,7 @@ export interface InvariantsForFiles {
   scope: string[];
   /** The requested paths that this invariant applies to. */
   paths: string[];
+  guard?: GuardParams;
 }
 
 /** The invariants whose scope matches at least one of `files`, each with the files it applies to. */
@@ -26,7 +27,17 @@ export function invariantsForFiles(project: Project, files: string[]): Invariant
     const matching = files.filter((file) => matchesScope(file, invariant.scope, project.config.exclude));
     if (matching.length === 0) return [];
     const { id, kind, severity, description, scope } = invariant;
-    return [{ id, kind, severity, description, scope, paths: matching }];
+    return [
+      {
+        id,
+        kind,
+        severity,
+        description,
+        scope,
+        paths: matching,
+        ...(invariant.kind === "guard" ? { guard: invariant.guard } : {}),
+      },
+    ];
   });
 }
 

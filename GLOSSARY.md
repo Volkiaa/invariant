@@ -19,6 +19,10 @@ _Avoid_: type, category
 **Guard**:
 An invariant kind: every handler in a scope calls a given guard.
 
+**Guard method**:
+An optional HTTP method list on a guard that limits its targets to handlers of those methods.
+_Avoid_: filter, verb
+
 **Flow**:
 An invariant kind: data from a given source never reaches a given sink.
 

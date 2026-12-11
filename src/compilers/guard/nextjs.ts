@@ -1,6 +1,6 @@
-import type { CompiledRules, GuardInvariant, OpengrepRule } from "../../types";
+import type { CompiledRules, GuardInvariant, HttpMethod, OpengrepRule } from "../../types";
 
-const HANDLER_METHODS = "^(GET|POST|PUT|PATCH|DELETE)$";
+const HANDLER_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 const HANDLER_PATTERNS = [
   "export async function $METHOD($...ARGS) { ... }",
@@ -24,10 +24,17 @@ function routeFileGlobs(scope: string[]): string[] {
   return [...new Set(globs)];
 }
 
-const HANDLER_MATCH = [
-  { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
-  { "metavariable-regex": { metavariable: "$METHOD", regex: HANDLER_METHODS } },
-];
+function handlerMatch(methods: HttpMethod[] | undefined): OpengrepRule[] {
+  return [
+    { "pattern-either": HANDLER_PATTERNS.map((pattern) => ({ pattern })) },
+    {
+      "metavariable-regex": {
+        metavariable: "$METHOD",
+        regex: `^(${(methods ?? HANDLER_METHODS).join("|")})$`,
+      },
+    },
+  ];
+}
 
 function guardShapes(guard: string): string[] {
   return [
@@ -44,8 +51,8 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function violationPatterns(guard: string): OpengrepRule {
-  const patterns: unknown[] = [...HANDLER_MATCH];
+function violationPatterns(guard: string, methods: HttpMethod[] | undefined): OpengrepRule {
+  const patterns: unknown[] = [...handlerMatch(methods)];
   if (guard.includes("$")) {
     // A `$` in a guard name would become a metavariable in a semgrep pattern.
     patterns.push({ "pattern-not-regex": `(?<![A-Za-z0-9_$.])${escapeRegExp(guard)}\\s*\\(` });
@@ -57,8 +64,9 @@ function violationPatterns(guard: string): OpengrepRule {
 
 export function compileNextjsGuard(invariant: GuardInvariant): CompiledRules {
   const paths = { include: routeFileGlobs(invariant.scope) };
+  const { guard, methods } = invariant.guard;
   return {
-    targetRule: { paths, patterns: HANDLER_MATCH },
-    violationRule: { paths, ...violationPatterns(invariant.guard.guard) },
+    targetRule: { paths, patterns: handlerMatch(methods) },
+    violationRule: { paths, ...violationPatterns(guard, methods) },
   };
 }

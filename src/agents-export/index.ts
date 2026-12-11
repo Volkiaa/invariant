@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { InvariantError } from "../errors";
+import { formatGuard } from "../guard";
 import { loadProject } from "../schema";
 import type { Invariant } from "../types";
 
@@ -23,6 +24,7 @@ export function renderSection(invariants: Invariant[]): string {
       `- severity: ${invariant.severity}`,
       `- scope: ${invariant.scope.map((scope) => `\`${scope}\``).join(", ")}`,
       `- description: ${invariant.description}`,
+      ...(invariant.kind === "guard" ? [`- guard: ${formatGuard(invariant.guard)}`] : []),
       "",
     );
   }
