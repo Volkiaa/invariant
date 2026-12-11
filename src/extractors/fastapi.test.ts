@@ -56,10 +56,10 @@ describe("extract", () => {
       ["fastapi", 26, "GET", "/admin/export"],
     ]);
     expect(handlers.map((handler) => handler.guards)).toEqual([
-      ["require_admin", "db.all_users"],
-      ["require_admin", "db.ban"],
-      ["require_admin", "db.remove"],
-      ["db.export_all"],
+      ["require_admin"],
+      ["require_admin"],
+      ["require_admin"],
+      [],
     ]);
   });
 
@@ -136,6 +136,217 @@ def delete_user(
 
     expect(handler?.guards).toEqual(["require_admin"]);
     expect(handler?.calls).toEqual([]);
+  });
+
+  it("lists the guard behind a dependency alias and the decorator's dependencies, never a body call", async () => {
+    const root = repo({
+      "app/api/deps.py": `from typing import Annotated
+
+from fastapi import Depends
+
+
+def get_current_user():
+    ...
+
+
+def get_current_active_superuser():
+    ...
+
+
+CurrentUser = Annotated[object, Depends(get_current_user)]
+`,
+      "app/api/routes/items.py": `from typing import Annotated
+
+from fastapi import APIRouter, Depends
+
+from app.api.deps import CurrentUser
+
+router = APIRouter(prefix="/items")
+
+
+@router.get("/")
+def read_items(current_user: CurrentUser):
+    return db.list_items(current_user)
+
+
+@router.get("/me")
+def read_me(user: Annotated[object, Depends(get_current_user)]):
+    return db.read_me(user)
+
+
+@router.get("/public")
+def read_public():
+    return db.public_items()
+`,
+      "app/api/routes/users.py": `from fastapi import APIRouter, Depends
+
+from app.api.deps import get_current_active_superuser
+
+router = APIRouter(prefix="/users", dependencies=[Depends(get_current_active_superuser)])
+
+
+@router.get("/")
+def read_users():
+    return db.list_users()
+
+
+@router.post("/{user_id}", dependencies=[Depends(get_current_active_superuser)])
+def update_user(user_id: int):
+    return db.update_user(user_id)
+`,
+    });
+    const handlers = (await extract(root, [])).handlers ?? [];
+
+    expect(handlers.map((handler) => [handler.route, handler.guards])).toEqual([
+      ["/items/", ["get_current_user"]],
+      ["/items/me", ["get_current_user"]],
+      ["/items/public", []],
+      ["/users/", ["get_current_active_superuser"]],
+      ["/users/{user_id}", ["get_current_active_superuser"]],
+    ]);
+    expect(handlers[0]?.calls).toEqual(["db.list_items"]);
+  });
+
+  it("reads the guards of a signature whose string and comment hold brackets", async () => {
+    const root = repo({
+      "app/search.py": `from fastapi import APIRouter, Query
+
+router = APIRouter()
+
+
+@router.get("/search")
+def search(
+    q: str = Query(pattern="("),  # matches a "(" in the pattern
+):
+    return db.search(q)
+`,
+    });
+
+    expect((await extract(root, [])).handlers?.map((handler) => [handler.route, handler.guards])).toEqual([
+      ["/search", []],
+    ]);
+  });
+
+  it("resolves a dependency alias written with its module", async () => {
+    const root = repo({
+      "app/deps.py": `from typing import Annotated
+
+from fastapi import Depends
+
+CurrentUser = Annotated[object, Depends(get_current_user)]
+`,
+      "app/routes/items.py": `import app.api.deps as deps
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/items")
+def read_items(user: deps.CurrentUser):
+    return []
+`,
+    });
+    const handlers = (await extract(root, [])).handlers ?? [];
+
+    expect(handlers.map((handler) => handler.guards)).toEqual([["get_current_user"]]);
+  });
+
+  it("drops a guard when the definitions of an alias name disagree", async () => {
+    const root = repo({
+      "app/admin.py": `from typing import Annotated
+
+from fastapi import Depends
+
+CurrentUser = Annotated[object, Depends(require_admin)]
+`,
+      "app/public.py": `from typing import Annotated
+
+from fastapi import Depends
+
+CurrentUser = Annotated[object, Depends(load_user)]
+`,
+      "app/shared.py": `from typing import Annotated
+
+from fastapi import Depends
+
+TeamUser = Annotated[object, Depends(require_admin)]
+`,
+      "app/team.py": `from typing import Annotated
+
+from fastapi import Depends
+
+TeamUser = Annotated[object, Depends(require_admin)]
+`,
+      "app/routes.py": `from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/me")
+def read_me(user: CurrentUser):
+    return []
+
+
+@router.get("/team")
+def read_team(user: TeamUser):
+    return []
+`,
+    });
+    const handlers = (await extract(root, [])).handlers ?? [];
+
+    expect(handlers.map((handler) => [handler.route, handler.guards])).toEqual([
+      ["/me", []],
+      ["/team", ["require_admin"]],
+    ]);
+  });
+
+  it("takes the alias guard from the Depends call, not from a string literal", async () => {
+    const root = repo({
+      "app/deps.py": `from typing import Annotated
+
+from fastapi import Depends
+
+CurrentUser = Annotated[User, "Depends(require_admin)", Depends(load_user)]
+`,
+      "app/routes.py": `from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/me")
+def read_me(user: CurrentUser):
+    return []
+`,
+    });
+    const handlers = (await extract(root, [])).handlers ?? [];
+
+    expect(handlers.map((handler) => handler.guards)).toEqual([["load_user"]]);
+  });
+
+  it("reads an alias annotation after a comment in a multiline signature", async () => {
+    const root = repo({
+      "app/deps.py": `from typing import Annotated
+
+from fastapi import Depends
+
+CurrentUser = Annotated[object, Depends(get_current_user)]
+`,
+      "app/routes.py": `from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/items/{item_id}")
+def read_item(
+    item_id: int,  # item to fetch
+    user: CurrentUser,
+):
+    return []
+`,
+    });
+    const handlers = (await extract(root, [])).handlers ?? [];
+
+    expect(handlers.map((handler) => handler.guards)).toEqual([["get_current_user"]]);
   });
 
   it("extracts the Pydantic models of a file with their fields", async () => {

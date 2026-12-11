@@ -5,7 +5,7 @@ import { markerLocation } from "../compilers/testing";
 import { InvariantError } from "../errors";
 import type { Invariant, Violation } from "../types";
 import { runCheck, runStatus } from "./index";
-import { adoptExpressApp, expressInvariants, readBaseline, writeInvariant } from "./testing";
+import { adoptExpressApp, adoptFastapiApp, expressInvariants, readBaseline, writeInvariant } from "./testing";
 
 let root: string;
 
@@ -149,6 +149,62 @@ describe("runCheck", () => {
       },
     ]);
     expect(result.result).toBe("fail");
+  });
+
+  it("reports only the FastAPI handler without the imported alias guard", async () => {
+    const fastapi = adoptFastapiApp(
+      {
+        "app/api/deps.py": `from typing import Annotated
+from fastapi import Depends
+
+
+def get_current_user():
+    ...
+
+
+CurrentUser = Annotated[object, Depends(get_current_user)]
+`,
+        "app/api/routes/items.py": `from fastapi import APIRouter
+
+from app.api.deps import CurrentUser
+
+router = APIRouter(prefix="/items")
+
+
+@router.get("/")
+def read_items(current_user: CurrentUser):
+    return db.list_items()
+
+
+@router.get("/public")
+def read_public():
+    return db.public_items()
+`,
+      },
+      {
+        id: "items-auth",
+        kind: "guard",
+        language: "python",
+        description: "Item endpoints must authenticate the user.",
+        scope: ["app/api/routes/items.py"],
+        severity: "block",
+        guard: { framework: "fastapi", guard: "get_current_user" },
+      },
+    );
+
+    try {
+      const result = await runCheck({ root: fastapi });
+
+      expect(result.result).toBe("fail");
+      expect(result.invariants.map(({ status, targets, holding }) => ({ status, targets, holding }))).toEqual([
+        { status: "violated", targets: 2, holding: 1 },
+      ]);
+      expect(result.violations.map(({ file, line }) => ({ file, line }))).toEqual([
+        { file: "app/api/routes/items.py", line: 13 },
+      ]);
+    } finally {
+      rmSync(fastapi, { recursive: true, force: true });
+    }
   });
 });
 

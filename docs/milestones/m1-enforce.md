@@ -102,7 +102,7 @@ A guard counts as applied for each framework in these cases:
 - **fastify**: the guard appears in the `preHandler` or `onRequest` route option, or the file calls `addHook("preHandler" | "onRequest", guard)`, or the handler body calls the guard.
 - **nextjs**: the target is an exported `GET`/`POST`/`PUT`/`PATCH`/`DELETE` function in a `route.ts` or `route.js` file, and the body calls the guard.
 - **django**: the target is a function whose first parameter is `request`. The function has `@guard` or `@guard(...)`, or its body calls the guard.
-- **fastapi**: the target is a function decorated with `@$R.<method>(...)`. A parameter defaults to `Depends(guard)`, or the decorator or the file's `APIRouter(...)` has `dependencies=[..., Depends(guard), ...]`, or the body calls the guard.
+- **fastapi**: the target is a function decorated with `@$R.<method>(...)`. A parameter is annotated `Annotated[..., Depends(guard), ...]` or with an alias of that in the same file, or defaults to `Depends(guard)`, or the decorator or the file's `APIRouter(...)` has `dependencies=[..., Depends(guard), ...]`. A call in the body does not count.
 
 **Flow sink catalog** (`log`, `http-response`, `analytics`, `error-report`):
 - **js**: `console.*`, `logger.*` and `log.*` for log/info/warn/error/debug; `res.json`, `res.send`, `reply.send`, `Response.json` and `NextResponse.json`; `analytics.track`, `posthog.capture` and `mixpanel.track`; `Sentry.captureException`, `captureMessage`, `setUser` and `setContext`.

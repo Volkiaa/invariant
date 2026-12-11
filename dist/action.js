@@ -66657,6 +66657,462 @@ function baselineText(baseline) {
 `;
 }
 
+// src/engine/index.ts
+var import_yaml = __toESM(require_dist(), 1);
+import { execFile } from "node:child_process";
+import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { chmod as chmod2, mkdir as mkdir2, mkdtemp, readFile, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, sep as sep2 } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+
+// src/errors.ts
+var InvariantError = class extends Error {
+  constructor(message, exitCode = 2) {
+    super(message);
+    this.exitCode = exitCode;
+    this.name = "InvariantError";
+  }
+  exitCode;
+};
+var InvariantFileError = class extends InvariantError {
+  constructor(file2, field, detail) {
+    super(`${file2}: ${field}: ${detail}`);
+    this.file = file2;
+    this.field = field;
+    this.name = "InvariantFileError";
+  }
+  file;
+  field;
+};
+
+// src/engine/index.ts
+var OPENGREP_VERSION = "2.1.0";
+var ASSETS = {
+  "linux-x64": {
+    name: "opengrep_linux_x86",
+    sha256: "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+  },
+  "linux-arm64": {
+    name: "opengrep_linux_aarch64",
+    sha256: "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
+  },
+  "darwin-arm64": {
+    name: "opengrep_osx_arm64",
+    sha256: "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
+  },
+  "darwin-x64": {
+    name: "opengrep_osx_x86",
+    sha256: "4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da"
+  }
+};
+function opengrepAsset(platform2, arch2) {
+  const asset = ASSETS[`${platform2}-${arch2}`];
+  if (!asset) throw new InvariantError(`Opengrep ${OPENGREP_VERSION} has no binary for ${platform2} ${arch2}`);
+  return asset;
+}
+function opengrepCachePath(env2) {
+  const cacheHome = env2.XDG_CACHE_HOME || join(env2.HOME ?? homedir(), ".cache");
+  return join(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
+}
+var ensured;
+function ensureOpengrep() {
+  ensured ??= install().catch((error63) => {
+    ensured = void 0;
+    throw error63;
+  });
+  return ensured;
+}
+async function scan(options) {
+  if (options.files?.length === 0) return [];
+  const binary = await ensureOpengrep();
+  const configDir = await mkdtemp(join(tmpdir(), "invariant-rules-"));
+  try {
+    const configPath = join(configDir, "rules.yml");
+    await writeFile2(configPath, (0, import_yaml.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
+    const args = [
+      "scan",
+      // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
+      "--config",
+      configPath,
+      "--json",
+      "--no-rewrite-rule-ids",
+      "--force-exclude",
+      // The scanned repository must not be able to hide a violation from its own check.
+      "--disable-nosem",
+      "--x-ignore-semgrepignore-files",
+      ...(options.exclude ?? []).flatMap((glob2) => ["--exclude", glob2]),
+      "--",
+      ...options.files ?? ["."]
+    ];
+    const report = parseReport(await runOpengrep(binary, args, options.root));
+    return await toMatches(report, options.root);
+  } finally {
+    await rm2(configDir, { recursive: true, force: true });
+  }
+}
+async function install() {
+  const asset = opengrepAsset(process.platform, process.arch);
+  const path5 = opengrepCachePath(process.env);
+  const cached2 = await sha256Of(path5);
+  if (cached2 === void 0) {
+    await download(asset, path5);
+    return path5;
+  }
+  if (cached2 !== asset.sha256) {
+    throw new InvariantError(`opengrep checksum mismatch for ${path5}: expected ${asset.sha256}, got ${cached2}`);
+  }
+  return path5;
+}
+async function download(asset, path5) {
+  const url2 = `https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${asset.name}`;
+  await mkdir2(dirname(path5), { recursive: true });
+  const temporary = `${path5}.${randomUUID()}.tmp`;
+  try {
+    const response = await fetch(url2);
+    if (!response.ok || !response.body) {
+      throw new InvariantError(`could not download ${url2}: HTTP ${response.status} ${response.statusText}`);
+    }
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
+    const actual = await sha256Of(temporary);
+    if (actual !== asset.sha256) {
+      throw new InvariantError(`opengrep checksum mismatch for ${url2}: expected ${asset.sha256}, got ${actual}`);
+    }
+    await chmod2(temporary, 493);
+    await rename2(temporary, path5);
+  } finally {
+    await rm2(temporary, { force: true });
+  }
+}
+async function sha256Of(path5) {
+  const hash2 = createHash2("sha256");
+  try {
+    await pipeline(createReadStream(path5), hash2);
+  } catch (error63) {
+    if (error63.code === "ENOENT") return void 0;
+    throw error63;
+  }
+  return hash2.digest("hex");
+}
+var execFileAsync = promisify(execFile);
+async function runOpengrep(binary, args, root) {
+  try {
+    const { stdout, stderr } = await execFileAsync(binary, args, {
+      cwd: root,
+      maxBuffer: 64 * 1024 * 1024,
+      env: envWithoutEngineConfig()
+    });
+    return { code: 0, stdout, stderr };
+  } catch (error63) {
+    const failure2 = error63;
+    if (typeof failure2.code !== "number") throw new InvariantError(`could not run Opengrep: ${failure2.message}`);
+    return { code: failure2.code, stdout: failure2.stdout ?? "", stderr: failure2.stderr ?? "" };
+  }
+}
+function envWithoutEngineConfig() {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SEMGREP|OPENGREP)_/.test(name)));
+}
+function parseReport(run) {
+  let report;
+  try {
+    report = JSON.parse(run.stdout);
+  } catch {
+    throw new InvariantError(`Opengrep returned unparseable JSON (exit ${run.code}): ${run.stderr || run.stdout}`);
+  }
+  const failures = report.errors.filter((error63) => error63.level === "error").map((error63) => error63.message);
+  if (run.code !== 0 || failures.length > 0) {
+    throw new InvariantError(`Opengrep failed with exit code ${run.code}: ${failures.join("\n") || run.stderr}`);
+  }
+  return report;
+}
+async function toMatches(report, root) {
+  const buffers = /* @__PURE__ */ new Map();
+  const matches = [];
+  for (const result of report.results) {
+    let buffer = buffers.get(result.path);
+    if (buffer === void 0) {
+      buffer = await readFile(join(root, result.path));
+      buffers.set(result.path, buffer);
+    }
+    matches.push({
+      ruleId: result.check_id,
+      file: result.path.split(sep2).join("/"),
+      startLine: result.start.line,
+      endLine: result.end.line,
+      matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8"),
+      metavariables: metavariablesOf(result)
+    });
+  }
+  return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
+}
+function metavariablesOf(result) {
+  const metavariables = {};
+  for (const [name, value] of Object.entries(result.extra?.metavars ?? {})) {
+    if (value.abstract_content !== void 0) metavariables[name] = value.abstract_content;
+  }
+  return metavariables;
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// src/extractors/fastapi.ts
+var ROUTE_METHODS = "^(get|post|put|patch|delete)$";
+var DOTTED_CALLEE = "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$";
+var HANDLER_RULE = "fastapi-handler";
+var BODY_CALL_RULE = "fastapi-body-call";
+var ROUTER_RULE = "fastapi-router";
+var ALIAS_RULE = "fastapi-alias";
+var MODEL_RULE = "fastapi-model";
+var DECORATOR = /^@[A-Za-z_][\w.]*\.([A-Za-z_]\w*)\(\s*(["'])(.*?)\2/;
+var DEF_LINE = /^\s*(?:async\s+)?def\s/;
+var DEF_NAME = /(?:^|\n)[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*/;
+var PREFIX = /prefix\s*=\s*(["'])(.*?)\1/;
+var CLASS_NAME = /^\s*class\s+([A-Za-z_]\w*)/;
+var FIELD = /^([ \t]+)([A-Za-z_]\w*)\s*:/;
+var DEPENDS = /Depends\(\s*([A-Za-z_][\w.]*)\s*\)/g;
+var ALIAS_ANNOTATION = /(?:^|,)\s*\*{0,2}[A-Za-z_]\w*\s*:\s*(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)\s*(?=[,=)]|$)/g;
+var ALIAS_RULE_DEFINITION = {
+  id: ALIAS_RULE,
+  languages: ["python"],
+  message: "A FastAPI dependency alias.",
+  severity: "INFO",
+  patterns: [
+    { pattern: "$NAME = Annotated[..., Depends($GUARD), ...]" },
+    { "metavariable-regex": { metavariable: "$GUARD", regex: DOTTED_CALLEE } }
+  ]
+};
+var RULE_PACK = [
+  {
+    id: HANDLER_RULE,
+    languages: ["python"],
+    message: "A FastAPI handler decorated with a route method.",
+    severity: "INFO",
+    patterns: [
+      { pattern: "@$ROUTER.$METHOD($PATH, ...)\ndef $HANDLER(...):\n  ..." },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS } },
+      { "metavariable-regex": { metavariable: "$PATH", regex: `^["']` } }
+    ]
+  },
+  {
+    id: BODY_CALL_RULE,
+    languages: ["python"],
+    message: "A call in the body of a FastAPI handler.",
+    severity: "INFO",
+    patterns: [
+      { "pattern-inside": "@$ROUTER.$METHOD(...)\ndef $HANDLER(...):\n  ..." },
+      { "pattern-inside": "$CALLEE(...)" },
+      { pattern: "$CALLEE" },
+      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS } },
+      { "metavariable-regex": { metavariable: "$CALLEE", regex: DOTTED_CALLEE } }
+    ]
+  },
+  { id: ROUTER_RULE, languages: ["python"], message: "A FastAPI router.", severity: "INFO", pattern: "APIRouter(...)" },
+  ALIAS_RULE_DEFINITION,
+  {
+    id: MODEL_RULE,
+    languages: ["python"],
+    message: "A Pydantic model.",
+    severity: "INFO",
+    pattern: "class $MODEL(BaseModel):\n  ..."
+  }
+];
+async function extract(root, exclude) {
+  const matches = await scan({ rules: RULE_PACK, root, exclude });
+  const handlerMatches = matches.filter((match) => match.ruleId === HANDLER_RULE);
+  const routers = firstRouterByFile(matches.filter((match) => match.ruleId === ROUTER_RULE));
+  const aliases = aliasesOf(matches.filter((match) => match.ruleId === ALIAS_RULE));
+  const calls = bodyCalls(
+    handlerMatches,
+    matches.filter((match) => match.ruleId === BODY_CALL_RULE)
+  );
+  return {
+    handlers: handlerMatches.map((match) => {
+      const location = locationOf(match);
+      return handlerFact(match, routers.get(match.file), calls.get(location) ?? /* @__PURE__ */ new Set(), aliases);
+    }),
+    models: matches.filter((match) => match.ruleId === MODEL_RULE).map(modelFact)
+  };
+}
+function firstRouterByFile(matches) {
+  const routers = /* @__PURE__ */ new Map();
+  for (const match of matches) {
+    if (!routers.has(match.file)) {
+      routers.set(match.file, {
+        prefix: PREFIX.exec(match.matchedText)?.[2] ?? "",
+        guards: dependencies(match.matchedText)
+      });
+    }
+  }
+  return routers;
+}
+function bodyCalls(handlerMatches, callMatches) {
+  const calls = /* @__PURE__ */ new Map();
+  const handlerAtLine = /* @__PURE__ */ new Map();
+  for (const handler2 of handlerMatches) {
+    const location = locationOf(handler2);
+    const callees2 = /* @__PURE__ */ new Set();
+    calls.set(location, callees2);
+    const firstBodyLine = handler2.startLine + headerLineCount(handler2.matchedText);
+    for (let line = firstBodyLine; line <= handler2.endLine; line += 1) {
+      handlerAtLine.set(`${handler2.file}:${line}`, location);
+    }
+  }
+  for (const call of callMatches) {
+    const location = handlerAtLine.get(locationOf(call));
+    const callees2 = location === void 0 ? void 0 : calls.get(location);
+    if (callees2 === void 0 || call.matchedText === "Depends") continue;
+    callees2.add(call.matchedText);
+  }
+  return calls;
+}
+function headerLineCount(text) {
+  return text.split("\n").findIndex((line) => DEF_LINE.test(line)) + 1;
+}
+async function guardAliases(invariants, root, exclude) {
+  const needed = invariants.some((invariant) => invariant.kind === "guard" && invariant.guard.framework === "fastapi");
+  if (!needed) return /* @__PURE__ */ new Map();
+  return aliasesOf(await scan({ rules: [ALIAS_RULE_DEFINITION], root, exclude }));
+}
+function aliasesForGuard(aliases, guard) {
+  return [...aliases].filter(([, guards]) => guards.includes(guard)).map(([name]) => name);
+}
+function aliasesOf(matches) {
+  const definitions = /* @__PURE__ */ new Map();
+  for (const match of matches) {
+    const name = match.metavariables.$NAME;
+    const guard = match.metavariables.$GUARD;
+    if (name === void 0 || guard === void 0) continue;
+    const key = `${match.file}:${match.startLine}:${match.endLine}:${match.matchedText}`;
+    const definition = definitions.get(key) ?? { name, guards: /* @__PURE__ */ new Set() };
+    definition.guards.add(guard);
+    definitions.set(key, definition);
+  }
+  const aliases = /* @__PURE__ */ new Map();
+  for (const { name, guards } of definitions.values()) {
+    const previous = aliases.get(name);
+    aliases.set(name, previous === void 0 ? [...guards] : previous.filter((guard) => guards.has(guard)));
+  }
+  return aliases;
+}
+function handlerFact(match, router, calls, aliases) {
+  const decorator = parseDecorator(match.matchedText, locationOf(match));
+  const signature = signatureOf(match.matchedText, locationOf(match));
+  const guards = [
+    ...dependencies(signature.header),
+    ...router?.guards ?? [],
+    ...aliasGuards(signature.parameters, aliases)
+  ];
+  return {
+    framework: "fastapi",
+    file: match.file,
+    line: match.startLine,
+    method: decorator.method,
+    route: router === void 0 ? decorator.route : withPrefix(router.prefix, decorator.route),
+    guards: [...new Set(guards)],
+    calls: [...calls],
+    snippet: match.matchedText
+  };
+}
+function parseDecorator(text, at) {
+  const match = DECORATOR.exec(text);
+  if (match?.[1] === void 0 || match[3] === void 0) {
+    throw new InvariantError(`could not read the route decorator at ${at}`);
+  }
+  return { method: match[1].toUpperCase(), route: match[3] };
+}
+function signatureOf(text, at) {
+  const def = DEF_NAME.exec(text);
+  const open4 = text.indexOf("(", def?.index ?? 0);
+  const close = matchingClose(text, open4);
+  if (close === -1) throw new InvariantError(`could not read the signature at ${at}`);
+  return { header: text.slice(0, close), parameters: text.slice(open4 + 1, close) };
+}
+function matchingClose(text, open4) {
+  let depth = 0;
+  for (let index = open4; index < text.length; index += 1) {
+    index = literalEnd(text, index);
+    const char = text[index];
+    if (char === "(" || char === "[" || char === "{") depth += 1;
+    else if (char === ")" || char === "]" || char === "}") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+function literalEnd(text, index) {
+  const char = text[index];
+  if (char === "#") {
+    const end = text.indexOf("\n", index);
+    return end === -1 ? text.length : end;
+  }
+  if (char !== '"' && char !== "'") return index;
+  for (let cursor = index + 1; cursor < text.length; cursor += 1) {
+    const inner = text[cursor];
+    if (inner === "\\") cursor += 1;
+    else if (inner === char) return cursor;
+  }
+  return text.length;
+}
+function withoutComments(text) {
+  let result = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '"' || char === "'") {
+      const end = literalEnd(text, index);
+      result += text.slice(index, end + 1);
+      index = end;
+    } else if (char === "#") {
+      const end = text.indexOf("\n", index);
+      result += " ";
+      index = end === -1 ? text.length : end - 1;
+    } else {
+      result += char;
+    }
+  }
+  return result;
+}
+function aliasGuards(parameters, aliases) {
+  const guards = [];
+  for (const match of withoutComments(parameters).matchAll(ALIAS_ANNOTATION)) {
+    const name = match[1];
+    if (name !== void 0) guards.push(...aliases.get(name) ?? []);
+  }
+  return guards;
+}
+function withPrefix(prefix, route) {
+  if (prefix === "") return route;
+  const base = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+  return `${base}${route.startsWith("/") ? route : `/${route}`}`;
+}
+function dependencies(text) {
+  const names = [];
+  for (const match of text.matchAll(DEPENDS)) {
+    const name = match[1];
+    if (name !== void 0) names.push(name);
+  }
+  return names;
+}
+function modelFact(match) {
+  const lines = match.matchedText.split("\n");
+  const name = CLASS_NAME.exec(lines[0] ?? "")?.[1];
+  if (name === void 0) throw new InvariantError(`could not read the model name at ${locationOf(match)}`);
+  const body = lines.slice(1).filter((line) => line.trim() !== "");
+  const indent = /^([ \t]+)\S/.exec(body[0] ?? "")?.[1] ?? "";
+  const fields = body.flatMap((line) => {
+    const field = FIELD.exec(line);
+    return field !== null && field[1] === indent && field[2] !== void 0 ? [field[2]] : [];
+  });
+  return { file: match.file, line: match.startLine, name, fields };
+}
+function locationOf(match) {
+  return `${match.file}:${match.startLine}`;
+}
+
 // src/compilers/catalog.ts
 var SINK_CATALOG = {
   js: {
@@ -66805,12 +67261,12 @@ def $DECORATOR_CALL($...DECORATOR_CALL_ARGS):
 }
 
 // src/compilers/guard/express.ts
-var ROUTE_METHODS = "get|post|put|patch|delete";
+var ROUTE_METHODS2 = "get|post|put|patch|delete";
 function compileExpressGuard(invariant) {
   const guard = invariant.guard.guard;
   const routes = [
     { pattern: "$ROUTE.$METHOD($PATH, $HANDLER, ...)" },
-    { "metavariable-regex": { metavariable: "$METHOD", regex: `^(${ROUTE_METHODS})$` } }
+    { "metavariable-regex": { metavariable: "$METHOD", regex: `^(${ROUTE_METHODS2})$` } }
   ];
   const handlerCall = `$ROUTE.$METHOD(..., (...) => {
   ...
@@ -66834,16 +67290,24 @@ $APP.use(..., ${guard}, ...)
 }
 
 // src/compilers/guard/fastapi.ts
-var ROUTE_METHODS2 = "^(get|post|put|patch|delete)$";
-function compileFastapiGuard(invariant) {
+var ROUTE_METHODS3 = "^(get|post|put|patch|delete)$";
+function compileFastapiGuard(invariant, aliases) {
   const { guard } = invariant.guard;
   const routeDecorator = "@$ROUTER.$METHOD(...)";
   const targetPatterns = [
     { pattern: `${routeDecorator}
 def $HANDLER(...):
   ...` },
-    { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS2 } }
+    { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS3 } }
   ];
+  const aliasPatterns = aliases.flatMap((alias) => [
+    { "pattern-not": `${routeDecorator}
+def $HANDLER(..., $PARAM: ${alias}, ...):
+  ...` },
+    { "pattern-not": `${routeDecorator}
+def $HANDLER(..., $PARAM: $MOD.${alias}, ...):
+  ...` }
+  ]);
   return {
     targetRule: { patterns: targetPatterns },
     violationRule: {
@@ -66853,19 +67317,20 @@ def $HANDLER(...):
 def $HANDLER(..., $PARAM=Depends(${guard}), ...):
   ...` },
         {
+          "pattern-not": `${routeDecorator}
+def $HANDLER(..., $PARAM: Annotated[..., Depends(${guard}), ...], ...):
+  ...`
+        },
+        {
           "pattern-not": `@$ROUTER.$METHOD(..., dependencies=[..., Depends(${guard}), ...], ...)
 def $HANDLER(...):
   ...`
         },
-        { "pattern-not": `${routeDecorator}
-def $HANDLER(...):
-  ...
-  ${guard}(...)
-  ...` },
         // A router dependency sits outside the handler, so only a statement sequence can enclose it.
         { "pattern-not-inside": `...
 APIRouter(..., dependencies=[..., Depends(${guard}), ...], ...)
-...` }
+...` },
+        ...aliasPatterns
       ]
     }
   };
@@ -67084,7 +67549,7 @@ function targetRuleId(invariantId) {
 function violationRuleId(invariantId) {
   return `${invariantId}.violation`;
 }
-function compileParts(invariant) {
+function compileParts(invariant, aliases) {
   switch (invariant.kind) {
     case "guard":
       switch (invariant.guard.framework) {
@@ -67097,7 +67562,7 @@ function compileParts(invariant) {
         case "django":
           return compileDjangoGuard(invariant);
         case "fastapi":
-          return compileFastapiGuard(invariant);
+          return compileFastapiGuard(invariant, aliasesForGuard(aliases, invariant.guard.guard));
       }
       break;
     case "flow":
@@ -67108,8 +67573,8 @@ function compileParts(invariant) {
       return compileForbidden(invariant);
   }
 }
-function compileInvariant(invariant) {
-  const parts = compileParts(invariant);
+function compileInvariant(invariant, aliases) {
+  const parts = compileParts(invariant, aliases);
   const common = {
     languages: OPENGREP_LANGUAGES[invariant.language],
     paths: { include: invariant.scope }
@@ -67130,200 +67595,6 @@ function compileInvariant(invariant) {
       ...parts.violationRule
     }
   };
-}
-
-// src/engine/index.ts
-var import_yaml = __toESM(require_dist(), 1);
-import { execFile } from "node:child_process";
-import { createHash as createHash2, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod as chmod2, mkdir as mkdir2, mkdtemp, readFile, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join, sep as sep2 } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
-
-// src/errors.ts
-var InvariantError = class extends Error {
-  constructor(message, exitCode = 2) {
-    super(message);
-    this.exitCode = exitCode;
-    this.name = "InvariantError";
-  }
-  exitCode;
-};
-var InvariantFileError = class extends InvariantError {
-  constructor(file2, field, detail) {
-    super(`${file2}: ${field}: ${detail}`);
-    this.file = file2;
-    this.field = field;
-    this.name = "InvariantFileError";
-  }
-  file;
-  field;
-};
-
-// src/engine/index.ts
-var OPENGREP_VERSION = "2.1.0";
-var ASSETS = {
-  "linux-x64": {
-    name: "opengrep_linux_x86",
-    sha256: "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
-  },
-  "linux-arm64": {
-    name: "opengrep_linux_aarch64",
-    sha256: "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
-  },
-  "darwin-arm64": {
-    name: "opengrep_osx_arm64",
-    sha256: "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
-  },
-  "darwin-x64": {
-    name: "opengrep_osx_x86",
-    sha256: "4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da"
-  }
-};
-function opengrepAsset(platform2, arch2) {
-  const asset = ASSETS[`${platform2}-${arch2}`];
-  if (!asset) throw new InvariantError(`Opengrep ${OPENGREP_VERSION} has no binary for ${platform2} ${arch2}`);
-  return asset;
-}
-function opengrepCachePath(env2) {
-  const cacheHome = env2.XDG_CACHE_HOME || join(env2.HOME ?? homedir(), ".cache");
-  return join(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
-}
-var ensured;
-function ensureOpengrep() {
-  ensured ??= install().catch((error63) => {
-    ensured = void 0;
-    throw error63;
-  });
-  return ensured;
-}
-async function scan(options) {
-  if (options.files?.length === 0) return [];
-  const binary = await ensureOpengrep();
-  const configDir = await mkdtemp(join(tmpdir(), "invariant-rules-"));
-  try {
-    const configPath = join(configDir, "rules.yml");
-    await writeFile2(configPath, (0, import_yaml.stringify)({ rules: options.rules }, { aliasDuplicateObjects: false }));
-    const args = [
-      "scan",
-      // 2.1.0 has no telemetry or version-check flag, and a local --config keeps the scan off the network.
-      "--config",
-      configPath,
-      "--json",
-      "--no-rewrite-rule-ids",
-      "--force-exclude",
-      // The scanned repository must not be able to hide a violation from its own check.
-      "--disable-nosem",
-      "--x-ignore-semgrepignore-files",
-      ...(options.exclude ?? []).flatMap((glob2) => ["--exclude", glob2]),
-      "--",
-      ...options.files ?? ["."]
-    ];
-    const report = parseReport(await runOpengrep(binary, args, options.root));
-    return await toMatches(report, options.root);
-  } finally {
-    await rm2(configDir, { recursive: true, force: true });
-  }
-}
-async function install() {
-  const asset = opengrepAsset(process.platform, process.arch);
-  const path5 = opengrepCachePath(process.env);
-  const cached2 = await sha256Of(path5);
-  if (cached2 === void 0) {
-    await download(asset, path5);
-    return path5;
-  }
-  if (cached2 !== asset.sha256) {
-    throw new InvariantError(`opengrep checksum mismatch for ${path5}: expected ${asset.sha256}, got ${cached2}`);
-  }
-  return path5;
-}
-async function download(asset, path5) {
-  const url2 = `https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${asset.name}`;
-  await mkdir2(dirname(path5), { recursive: true });
-  const temporary = `${path5}.${randomUUID()}.tmp`;
-  try {
-    const response = await fetch(url2);
-    if (!response.ok || !response.body) {
-      throw new InvariantError(`could not download ${url2}: HTTP ${response.status} ${response.statusText}`);
-    }
-    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
-    const actual = await sha256Of(temporary);
-    if (actual !== asset.sha256) {
-      throw new InvariantError(`opengrep checksum mismatch for ${url2}: expected ${asset.sha256}, got ${actual}`);
-    }
-    await chmod2(temporary, 493);
-    await rename2(temporary, path5);
-  } finally {
-    await rm2(temporary, { force: true });
-  }
-}
-async function sha256Of(path5) {
-  const hash2 = createHash2("sha256");
-  try {
-    await pipeline(createReadStream(path5), hash2);
-  } catch (error63) {
-    if (error63.code === "ENOENT") return void 0;
-    throw error63;
-  }
-  return hash2.digest("hex");
-}
-var execFileAsync = promisify(execFile);
-async function runOpengrep(binary, args, root) {
-  try {
-    const { stdout, stderr } = await execFileAsync(binary, args, {
-      cwd: root,
-      maxBuffer: 64 * 1024 * 1024,
-      env: envWithoutEngineConfig()
-    });
-    return { code: 0, stdout, stderr };
-  } catch (error63) {
-    const failure2 = error63;
-    if (typeof failure2.code !== "number") throw new InvariantError(`could not run Opengrep: ${failure2.message}`);
-    return { code: failure2.code, stdout: failure2.stdout ?? "", stderr: failure2.stderr ?? "" };
-  }
-}
-function envWithoutEngineConfig() {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SEMGREP|OPENGREP)_/.test(name)));
-}
-function parseReport(run) {
-  let report;
-  try {
-    report = JSON.parse(run.stdout);
-  } catch {
-    throw new InvariantError(`Opengrep returned unparseable JSON (exit ${run.code}): ${run.stderr || run.stdout}`);
-  }
-  const failures = report.errors.filter((error63) => error63.level === "error").map((error63) => error63.message);
-  if (run.code !== 0 || failures.length > 0) {
-    throw new InvariantError(`Opengrep failed with exit code ${run.code}: ${failures.join("\n") || run.stderr}`);
-  }
-  return report;
-}
-async function toMatches(report, root) {
-  const buffers = /* @__PURE__ */ new Map();
-  const matches = [];
-  for (const result of report.results) {
-    let buffer = buffers.get(result.path);
-    if (buffer === void 0) {
-      buffer = await readFile(join(root, result.path));
-      buffers.set(result.path, buffer);
-    }
-    matches.push({
-      ruleId: result.check_id,
-      file: result.path.split(sep2).join("/"),
-      startLine: result.start.line,
-      endLine: result.end.line,
-      matchedText: buffer.subarray(result.start.offset, result.end.offset).toString("utf8")
-    });
-  }
-  return matches.sort((a, b) => compare(a.file, b.file) || a.startLine - b.startLine || compare(a.ruleId, b.ruleId));
-}
-function compare(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 // src/schema/index.ts
@@ -87234,8 +87505,9 @@ async function checkProject(project, options) {
   const invariants = selectInvariants(project.invariants, options);
   const partial2 = options.files !== void 0;
   const rules = [];
+  const aliases = await guardAliases(invariants, project.root, project.config.exclude);
   for (const invariant of invariants) {
-    const compiled = compileInvariant(invariant);
+    const compiled = compileInvariant(invariant, aliases);
     rules.push(compiled.target, compiled.violation);
   }
   const matches = await scan({ rules, root: project.root, files: options.files, exclude: project.config.exclude });
@@ -87689,7 +87961,7 @@ var CALL_RULES = LANGUAGES.map((language) => ({
   pattern: "$CALLEE(...)"
 }));
 var SINK_RULES_BY_ID = new Map(SINK_RULES.map((sink) => [sink.rule.id, sink]));
-async function extract(root, exclude) {
+async function extract2(root, exclude) {
   const matches = await scan({ rules: [...SINK_RULES.map((sink) => sink.rule), ...CALL_RULES], root, exclude });
   const lines = lineReader(root);
   const sinks = [];
@@ -87848,7 +88120,7 @@ function mentions(text, packageName) {
 var HANDLER_RULE_ID = "django-handler";
 var MODEL_RULE_ID = "django-model";
 var MAX_SNIPPET_LINES = 20;
-var RULE_PACK = [
+var RULE_PACK2 = [
   {
     id: HANDLER_RULE_ID,
     languages: ["python"],
@@ -87867,23 +88139,23 @@ var RULE_PACK = [
     patterns: [{ pattern: "class $NAME(models.Model):\n  ..." }]
   }
 ];
-var DEF_LINE = /^\s*def\s/;
-var DECORATOR = /^\s*@([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/;
+var DEF_LINE2 = /^\s*def\s/;
+var DECORATOR2 = /^\s*@([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/;
 var CALL = /\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(/g;
 var CALL_KEYWORDS = /* @__PURE__ */ new Set(["if", "for", "while", "with", "return", "lambda", "def", "class", "yield", "assert"]);
-var FIELD = /^\s+([A-Za-z_]\w*)\s*=\s*models\.[A-Za-z_]\w*\(/;
+var FIELD2 = /^\s+([A-Za-z_]\w*)\s*=\s*models\.[A-Za-z_]\w*\(/;
 var MODEL_NAME = /^class\s+([A-Za-z_]\w*)/;
 var FIXED_METHODS = { require_GET: "GET", require_POST: "POST" };
-async function extract2(root, exclude) {
-  const matches = await scan({ rules: RULE_PACK, root, exclude });
+async function extract3(root, exclude) {
+  const matches = await scan({ rules: RULE_PACK2, root, exclude });
   return {
-    handlers: matches.filter((match) => match.ruleId === HANDLER_RULE_ID).map(handlerFact),
-    models: matches.filter((match) => match.ruleId === MODEL_RULE_ID).map(modelFact)
+    handlers: matches.filter((match) => match.ruleId === HANDLER_RULE_ID).map(handlerFact2),
+    models: matches.filter((match) => match.ruleId === MODEL_RULE_ID).map(modelFact2)
   };
 }
-function handlerFact(match) {
+function handlerFact2(match) {
   const lines = match.matchedText.split("\n");
-  const defIndex = lines.findIndex((line) => DEF_LINE.test(line));
+  const defIndex = lines.findIndex((line) => DEF_LINE2.test(line));
   const decorators = decoratorsOf(lines.slice(0, defIndex));
   const calls = callees(lines.slice(defIndex + 1).join("\n"));
   return {
@@ -87897,11 +88169,11 @@ function handlerFact(match) {
     snippet: lines.slice(0, MAX_SNIPPET_LINES).join("\n")
   };
 }
-function modelFact(match) {
+function modelFact2(match) {
   const [className = ""] = match.matchedText.match(MODEL_NAME)?.slice(1) ?? [];
   const body = match.matchedText.split("\n").slice(1).filter((line) => line.trim() !== "");
   const indent = Math.min(...body.map(indentOf));
-  const fields = body.filter((line) => indentOf(line) === indent).flatMap((line) => FIELD.exec(line)?.[1] ?? []);
+  const fields = body.filter((line) => indentOf(line) === indent).flatMap((line) => FIELD2.exec(line)?.[1] ?? []);
   return { file: match.file, line: match.startLine, name: className, fields: unique(fields) };
 }
 function indentOf(line) {
@@ -87911,7 +88183,7 @@ function indentOf(line) {
 function decoratorsOf(lines) {
   const decorators = [];
   for (const line of lines) {
-    const name = DECORATOR.exec(line)?.[1];
+    const name = DECORATOR2.exec(line)?.[1];
     if (name !== void 0) {
       decorators.push({ name, text: line });
     } else if (decorators.length > 0) {
@@ -87987,7 +88259,7 @@ var RULES = [
     pattern: "$ROUTE.use(...)"
   }
 ];
-async function extract3(root, exclude) {
+async function extract4(root, exclude) {
   const matches = await scan({ rules: RULES, root, exclude });
   const useGuards = middlewareByFile(matches.filter((match) => match.ruleId === USE_RULE_ID));
   const calls = matches.filter((match) => match.ruleId === CALL_RULE_ID);
@@ -88115,154 +88387,6 @@ function newlines(text) {
 }
 function dedupe(values) {
   return [...new Set(values)];
-}
-
-// src/extractors/fastapi.ts
-var ROUTE_METHODS3 = "^(get|post|put|patch|delete)$";
-var DOTTED_CALLEE = "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$";
-var HANDLER_RULE = "fastapi-handler";
-var BODY_CALL_RULE = "fastapi-body-call";
-var ROUTER_RULE = "fastapi-router";
-var MODEL_RULE = "fastapi-model";
-var DECORATOR2 = /^@[A-Za-z_][\w.]*\.([A-Za-z_]\w*)\(\s*(["'])(.*?)\2/;
-var DEF_LINE2 = /^\s*(?:async\s+)?def\s/;
-var PREFIX = /prefix\s*=\s*(["'])(.*?)\1/;
-var CLASS_NAME = /^\s*class\s+([A-Za-z_]\w*)/;
-var FIELD2 = /^([ \t]+)([A-Za-z_]\w*)\s*:/;
-var DEPENDS = /Depends\(\s*([A-Za-z_][\w.]*)\s*\)/g;
-var RULE_PACK2 = [
-  {
-    id: HANDLER_RULE,
-    languages: ["python"],
-    message: "A FastAPI handler decorated with a route method.",
-    severity: "INFO",
-    patterns: [
-      { pattern: "@$ROUTER.$METHOD($PATH, ...)\ndef $HANDLER(...):\n  ..." },
-      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS3 } },
-      { "metavariable-regex": { metavariable: "$PATH", regex: `^["']` } }
-    ]
-  },
-  {
-    id: BODY_CALL_RULE,
-    languages: ["python"],
-    message: "A call in the body of a FastAPI handler.",
-    severity: "INFO",
-    patterns: [
-      { "pattern-inside": "@$ROUTER.$METHOD(...)\ndef $HANDLER(...):\n  ..." },
-      { "pattern-inside": "$CALLEE(...)" },
-      { pattern: "$CALLEE" },
-      { "metavariable-regex": { metavariable: "$METHOD", regex: ROUTE_METHODS3 } },
-      { "metavariable-regex": { metavariable: "$CALLEE", regex: DOTTED_CALLEE } }
-    ]
-  },
-  { id: ROUTER_RULE, languages: ["python"], message: "A FastAPI router.", severity: "INFO", pattern: "APIRouter(...)" },
-  {
-    id: MODEL_RULE,
-    languages: ["python"],
-    message: "A Pydantic model.",
-    severity: "INFO",
-    pattern: "class $MODEL(BaseModel):\n  ..."
-  }
-];
-async function extract4(root, exclude) {
-  const matches = await scan({ rules: RULE_PACK2, root, exclude });
-  const handlerMatches = matches.filter((match) => match.ruleId === HANDLER_RULE);
-  const routers = firstRouterByFile(matches.filter((match) => match.ruleId === ROUTER_RULE));
-  const calls = bodyCalls(
-    handlerMatches,
-    matches.filter((match) => match.ruleId === BODY_CALL_RULE)
-  );
-  return {
-    handlers: handlerMatches.map((match) => {
-      const location = locationOf(match);
-      return handlerFact2(match, routers.get(match.file), calls.get(location) ?? /* @__PURE__ */ new Set());
-    }),
-    models: matches.filter((match) => match.ruleId === MODEL_RULE).map(modelFact2)
-  };
-}
-function firstRouterByFile(matches) {
-  const routers = /* @__PURE__ */ new Map();
-  for (const match of matches) {
-    if (!routers.has(match.file)) {
-      routers.set(match.file, {
-        prefix: PREFIX.exec(match.matchedText)?.[2] ?? "",
-        guards: dependencies(match.matchedText)
-      });
-    }
-  }
-  return routers;
-}
-function bodyCalls(handlerMatches, callMatches) {
-  const calls = /* @__PURE__ */ new Map();
-  const handlerAtLine = /* @__PURE__ */ new Map();
-  for (const handler2 of handlerMatches) {
-    const location = locationOf(handler2);
-    const callees2 = /* @__PURE__ */ new Set();
-    calls.set(location, callees2);
-    const firstBodyLine = handler2.startLine + headerLineCount(handler2.matchedText);
-    for (let line = firstBodyLine; line <= handler2.endLine; line += 1) {
-      handlerAtLine.set(`${handler2.file}:${line}`, location);
-    }
-  }
-  for (const call of callMatches) {
-    const location = handlerAtLine.get(locationOf(call));
-    const callees2 = location === void 0 ? void 0 : calls.get(location);
-    if (callees2 === void 0 || call.matchedText === "Depends") continue;
-    callees2.add(call.matchedText);
-  }
-  return calls;
-}
-function headerLineCount(text) {
-  return text.split("\n").findIndex((line) => DEF_LINE2.test(line)) + 1;
-}
-function handlerFact2(match, router, calls) {
-  const decorator = parseDecorator(match.matchedText, locationOf(match));
-  const guards = [...dependencies(match.matchedText), ...router?.guards ?? [], ...calls];
-  return {
-    framework: "fastapi",
-    file: match.file,
-    line: match.startLine,
-    method: decorator.method,
-    route: router === void 0 ? decorator.route : withPrefix(router.prefix, decorator.route),
-    guards: [...new Set(guards)],
-    calls: [...calls],
-    snippet: match.matchedText
-  };
-}
-function parseDecorator(text, at) {
-  const match = DECORATOR2.exec(text);
-  if (match?.[1] === void 0 || match[3] === void 0) {
-    throw new InvariantError(`could not read the route decorator at ${at}`);
-  }
-  return { method: match[1].toUpperCase(), route: match[3] };
-}
-function withPrefix(prefix, route) {
-  if (prefix === "") return route;
-  const base = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
-  return `${base}${route.startsWith("/") ? route : `/${route}`}`;
-}
-function dependencies(text) {
-  const names = [];
-  for (const match of text.matchAll(DEPENDS)) {
-    const name = match[1];
-    if (name !== void 0) names.push(name);
-  }
-  return names;
-}
-function modelFact2(match) {
-  const lines = match.matchedText.split("\n");
-  const name = CLASS_NAME.exec(lines[0] ?? "")?.[1];
-  if (name === void 0) throw new InvariantError(`could not read the model name at ${locationOf(match)}`);
-  const body = lines.slice(1).filter((line) => line.trim() !== "");
-  const indent = /^([ \t]+)\S/.exec(body[0] ?? "")?.[1] ?? "";
-  const fields = body.flatMap((line) => {
-    const field = FIELD2.exec(line);
-    return field !== null && field[1] === indent && field[2] !== void 0 ? [field[2]] : [];
-  });
-  return { file: match.file, line: match.startLine, name, fields };
-}
-function locationOf(match) {
-  return `${match.file}:${match.startLine}`;
 }
 
 // src/extractors/fastify.ts
@@ -88609,11 +88733,11 @@ function cutSnippet2(snippet) {
 // src/facts/index.ts
 var MAX_SNIPPET_LINES4 = 20;
 var EXTRACTORS = {
-  express: extract3,
+  express: extract4,
   fastify: extract5,
   nextjs: extract6,
-  django: extract2,
-  fastapi: extract4
+  django: extract3,
+  fastapi: extract
 };
 async function buildFactIndex(root) {
   const { config: config2 } = loadProject(root);
@@ -88621,7 +88745,7 @@ async function buildFactIndex(root) {
   if (frameworks.length === 0) process.stderr.write(noFrameworkWarning(dependencyFiles));
   const partials = await Promise.all([
     ...frameworks.map((framework) => EXTRACTORS[framework](root, config2.exclude)),
-    extract(root, config2.exclude)
+    extract2(root, config2.exclude)
   ]);
   return mergeFactIndexes(frameworks, partials);
 }

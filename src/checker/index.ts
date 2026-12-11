@@ -2,6 +2,7 @@ import { classify, compareText, fingerprintMatches, type UnclassifiedViolation }
 import { compileInvariant, targetRuleId, violationRuleId } from "../compilers";
 import { scan } from "../engine";
 import { InvariantError } from "../errors";
+import { guardAliases } from "../extractors/fastapi";
 import { loadProject } from "../schema";
 import type {
   CheckResult,
@@ -53,8 +54,9 @@ async function checkProject(project: Project, options: CheckScope): Promise<Chec
   const partial = options.files !== undefined;
 
   const rules: OpengrepRule[] = [];
+  const aliases = await guardAliases(invariants, project.root, project.config.exclude);
   for (const invariant of invariants) {
-    const compiled = compileInvariant(invariant);
+    const compiled = compileInvariant(invariant, aliases);
     rules.push(compiled.target, compiled.violation);
   }
   const matches = await scan({ rules, root: project.root, files: options.files, exclude: project.config.exclude });

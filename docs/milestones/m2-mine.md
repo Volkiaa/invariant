@@ -75,7 +75,7 @@ Each scenario runs on a temporary git copy of a fixture (without `expected.json`
 }
 ```
 
-`guards` lists the names that the M1 guard rules count as applied (middleware, decorators, `Depends`, hooks, body calls). `calls` lists each callee that occurs in 2 or more places, and each callee that is in the Forbidden suggestion list (`eval`, `exec`, `child_process.*`, `os.system`, `subprocess.*` with `shell=True`, `pickle.loads`, `yaml.load`, `Function`). A snippet has at most 20 lines, and it contains only the lines of its fact.
+`guards` lists the names that the M1 guard rules count as applied (middleware, decorators, `Depends`, hooks, and a body call for the frameworks where M1 counts one). `calls` lists each callee that occurs in 2 or more places, and each callee that is in the Forbidden suggestion list (`eval`, `exec`, `child_process.*`, `os.system`, `subprocess.*` with `shell=True`, `pickle.loads`, `yaml.load`, `Function`). A snippet has at most 20 lines, and it contains only the lines of its fact.
 
 **Candidate response schema** (the LLM must return only this JSON): `{"candidates": [<invariant without severity and owner> + {"rationale": string}]}`, with at most 50 candidates. The system prompt holds the schema, the 4 kinds, the sink catalog and the rule that names come from the fact index. The prompt text is a versioned constant, and its version is in the report.
 

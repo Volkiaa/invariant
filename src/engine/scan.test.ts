@@ -34,7 +34,7 @@ describe("scan", () => {
     write(root, "app.js", 'const one = 1;\neval("2 + 2");\n');
 
     expect(await scan({ root, rules: [evalRule] })).toEqual([
-      { ruleId: "no-eval", file: "app.js", startLine: 2, endLine: 2, matchedText: 'eval("2 + 2")' },
+      { ruleId: "no-eval", file: "app.js", startLine: 2, endLine: 2, matchedText: 'eval("2 + 2")', metavariables: {} },
     ]);
   });
 
@@ -43,7 +43,14 @@ describe("scan", () => {
     write(root, "src/multi.js", 'const s = "é";\neval("a" +\n  "b");\n');
 
     expect(await scan({ root, rules: [evalRule] })).toEqual([
-      { ruleId: "no-eval", file: "src/multi.js", startLine: 2, endLine: 3, matchedText: 'eval("a" +\n  "b")' },
+      {
+        ruleId: "no-eval",
+        file: "src/multi.js",
+        startLine: 2,
+        endLine: 3,
+        matchedText: 'eval("a" +\n  "b")',
+        metavariables: {},
+      },
     ]);
   });
 
