@@ -96,7 +96,7 @@ The text output lists the prompt version, each candidate with its kind, its supp
 
 `--facts --json` prints the fact index: `version`, `frameworks`, `handlers` (with `framework`, `file`, `line`, `method`, `route`, `guards`, `calls` and `snippet`), `sinks` (with `catalog`, `file`, `line`, `callee`, `fields` and `snippet`), `models` and `calls` (with `callee`, `count` and `files`). It is sorted by file, then line.
 
-`mine` exits `2` on an error, for example an empty `llm.api_key_env` variable (the message names the variable and prints no secret), a response that is still invalid after the one retry, or a failure of the provider.
+`mine` exits `2` on an error, for example an empty key environment variable (the message names the variable and prints no secret), a response that is still invalid after the one retry, or a failure of the provider.
 
 ### `invariant review`
 
@@ -229,7 +229,7 @@ forbidden: { call: child_process.exec }
 ```yaml
 version: 1
 exclude: ["node_modules/**", "dist/**", "build/**", ".venv/**", "venv/**", ".next/**"]
-llm: { provider: anthropic, model: claude-sonnet-5-5, api_key_env: ANTHROPIC_API_KEY }
+llm: { provider: anthropic, model: claude-sonnet-5-5 }
 mining: { min_support: 0.8 }
 ```
 
@@ -239,16 +239,29 @@ mining: { min_support: 0.8 }
 | `exclude` | Required. Globs, relative to the repository root, that no invariant and no extractor reads. |
 | `llm.provider` | Required. `anthropic` or `openai-compatible`. |
 | `llm.model` | Required. The model id that the provider serves. |
-| `llm.api_key_env` | Required. The name of the environment variable that holds the API key. The key never comes from the config file or a flag. |
-| `llm.base_url` | Required for `openai-compatible`, optional for `anthropic`. An `http` or `https` URL, for example a proxy or a local server. |
 | `mining.min_support` | Default `0.8`. A number from `0` to `1`. A candidate is dropped as `low-support` when its `holding/targets` is below it. |
 
-An OpenAI-compatible endpoint, for example:
+The repository config chooses the provider and the model only. It cannot set the LLM server or the key environment variable: a cloned repository must not decide where your key goes. Setting `llm.base_url` or `llm.api_key_env` there exits `2` and names your user config.
+
+### User config
+
+The LLM server and the API key come only from your own config, `$XDG_CONFIG_HOME/invariant/config.yml` (`~/.config/invariant/config.yml` when `XDG_CONFIG_HOME` is unset or relative). The file is optional:
 
 ```yaml
-llm: { provider: openai-compatible, model: gpt-test, api_key_env: OPENAI_API_KEY, base_url: "http://127.0.0.1:8080/v1" }
-mining: { min_support: 0.5 }
+llm:
+  provider: openai-compatible
+  base_url: "http://127.0.0.1:8080/v1"
+  api_key_env: MY_LLM_KEY
 ```
+
+| Field | Meaning |
+|---|---|
+| `llm.provider` | Overrides the repository's provider. Required with `llm.base_url`, so a repository cannot choose which key goes to your server. |
+| `llm.model` | Optional. Overrides the repository's model. |
+| `llm.base_url` | Optional. An `http` or `https` URL, for example a proxy or a local server. Required for `openai-compatible`. |
+| `llm.api_key_env` | Optional. The name of the environment variable that holds the API key. It defaults to `ANTHROPIC_API_KEY` for `anthropic` and `OPENAI_API_KEY` for `openai-compatible`. The key never comes from a config file or a flag. |
+
+Only `mine` reads the user config. An invalid user config makes `mine` exit `2` and names the file.
 
 ## Mining
 
@@ -264,7 +277,7 @@ Before the payload leaves the machine, secrets become typed placeholders: AWS ac
 
 When the response is not valid, the miner retries once with the invalid response and the validation error, and a second invalid response exits `2` with the error and the raw response on stderr.
 
-**Run `invariant mine` only on repositories you trust.** The repository's own `.invariant/config.yml` chooses the LLM server that receives the fact index and the environment variable that holds your API key, so a hostile config can send your key to a server of its choosing (issue #69). Read the file before the first run.
+The repository chooses only the provider and the model. The LLM server and the key environment variable come only from your user config, so a repository cannot send your key to a server of its choosing.
 
 The Action can mine on a schedule and open a pull request with the candidates, see [GitHub Action](#github-action).
 
@@ -384,7 +397,7 @@ jobs:
 
 The job writes `.invariant/invariants/<id>.yml` with `severity: block` for each candidate and updates `.invariant/baseline.json` with its outliers, on the branch `invariant/mine-<yyyymmdd>`. It opens one pull request titled `Invariant: <n> new candidates`, whose body lists each candidate with its kind, its support as `holding/targets` and its outliers, and how to reject one. Merging the pull request confirms the candidates. To reject one, check out the branch, run `invariant review --reject <id>` and push, which records the rejection in `.invariant/rejected.yml`.
 
-When there is nothing new, the job creates no branch and no pull request and exits `0`. When a pull request with a head branch that starts with `invariant/mine-` in this repository is already open, the job skips the run and says so in the job summary. When the default branch moved after the checkout, the run fails instead of committing on a stale base. The job needs `.invariant/config.yml` in the repository, a key for the provider it names, `contents: write` to create the branch and the commit, and `pull-requests: write` to open the pull request.
+When there is nothing new, the job creates no branch and no pull request and exits `0`. When a pull request with a head branch that starts with `invariant/mine-` in this repository is already open, the job skips the run and says so in the job summary. When the default branch moved after the checkout, the run fails instead of committing on a stale base. The job reads the provider and the model from `.invariant/config.yml`, writes a user config with the `llm-base-url` input and that provider under `RUNNER_TEMP`, and needs `contents: write` to create the branch and the commit, and `pull-requests: write` to open the pull request.
 
 ### Inputs and permissions
 
@@ -392,7 +405,8 @@ When there is nothing new, the job creates no branch and no pull request and exi
 |---|---|---|
 | `mode` | `check` | `check` reports the result on a pull request; `mine` proposes candidates and opens a pull request. |
 | `github-token` | `${{ github.token }}` | Token for the GitHub API. |
-| `llm-api-key` | none | The API key for the provider that `mine` uses. The Action puts it into the environment variable named by `llm.api_key_env`. Required for `mode: mine`. |
+| `llm-api-key` | none | The API key for the provider that `mine` uses. The Action puts it into the resolved key environment variable (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). Required for `mode: mine`. |
+| `llm-base-url` | none | The base URL of the LLM server. The Action writes it to a user config under `RUNNER_TEMP` and sets `XDG_CONFIG_HOME` to it, so no repository file decides where the key goes. Required for `openai-compatible`. |
 
 Check mode needs `contents: read` to read the repository, `pull-requests: write` for the review and the summary comment, and `security-events: write` for the SARIF upload. Mining needs `contents: write` and `pull-requests: write`. Without the permissions the job fails. A mined key is masked in the log.
 

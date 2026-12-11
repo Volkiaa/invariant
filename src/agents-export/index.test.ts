@@ -15,7 +15,7 @@ const EXPRESS_IDS = ["admin-guard", "no-dangerous-call", "no-email-in-logs", "we
 
 const CONFIG_YML = `version: 1
 exclude: ["node_modules/**", "dist/**"]
-llm: { provider: anthropic, model: claude-sonnet-5-5, api_key_env: ANTHROPIC_API_KEY }
+llm: { provider: anthropic, model: claude-sonnet-5-5 }
 `;
 
 const SECTION = `${START_MARKER}\n## Security invariants\n\nnew body\n${END_MARKER}`;

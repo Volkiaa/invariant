@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordedCandidates, startFakeLlm } from "../../../test/harness/fake-llm.mjs";
-import { expectedFixture, minableExpress } from "../../miner/testing";
+import { expectedFixture, minableExpress, writeUserConfig } from "../../miner/testing";
 import { runMineCommand } from "./mine";
 
 type Llm = Awaited<ReturnType<typeof startFakeLlm>>;
@@ -48,12 +48,7 @@ function repoWithoutFramework(llm: Llm): string {
   const config = {
     version: 1,
     exclude: ["node_modules/**"],
-    llm: {
-      provider: "openai-compatible",
-      model: "fake-model",
-      api_key_env: "FAKE_LLM_KEY",
-      base_url: llm.url,
-    },
+    llm: { provider: "openai-compatible", model: "fake-model" },
     mining: { min_support: 0.5 },
   };
   writeFileSync(join(root, ".invariant", "config.yml"), `${JSON.stringify(config, null, 2)}\n`);
@@ -61,6 +56,7 @@ function repoWithoutFramework(llm: Llm): string {
   writeFileSync(join(root, ".invariant", "rejected.yml"), "[]\n");
   mkdirSync(join(root, "backend"));
   writeFileSync(join(root, "backend", "pyproject.toml"), '[project]\ndependencies = ["requests>=2.31"]\n');
+  writeUserConfig(root, { base_url: llm.url, api_key_env: "FAKE_LLM_KEY" });
   return root;
 }
 

@@ -1,9 +1,11 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
 import { InvariantError, InvariantFileError } from "../errors";
 import {
+  type Config,
   type FlowParams,
   type ForbiddenParams,
   FRAMEWORKS,
@@ -11,6 +13,7 @@ import {
   type Invariant,
   KINDS,
   LANGUAGES,
+  type LlmConfig,
   type OrderParams,
   type Project,
   SEVERITIES,
@@ -57,22 +60,26 @@ const invariantSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...invariantFields, kind: z.literal("forbidden"), forbidden: forbiddenParamsSchema }),
 ]);
 
-const llmSchema = z
-  .strictObject({
-    provider: z.enum(["anthropic", "openai-compatible"]),
-    model: z.string(),
-    api_key_env: z.string(),
-    base_url: z.string().optional(),
-  })
-  .refine((llm) => llm.provider !== "openai-compatible" || llm.base_url !== undefined, {
-    path: ["base_url"],
-    message: "required when provider is openai-compatible",
-  });
+const LLM_PROVIDERS = ["anthropic", "openai-compatible"] as const;
+
+const repoLlmSchema = z.strictObject({
+  provider: z.enum(LLM_PROVIDERS),
+  model: z.string(),
+});
+
+const userLlmSchema = z.strictObject({
+  provider: z.enum(LLM_PROVIDERS).optional(),
+  model: z.string().optional(),
+  base_url: z.string().optional(),
+  api_key_env: z.string().optional(),
+});
+
+const userConfigSchema = z.strictObject({ llm: userLlmSchema.default({}) });
 
 const configSchema = z.strictObject({
   version: z.literal(1),
   exclude: z.array(z.string()),
-  llm: llmSchema,
+  llm: repoLlmSchema,
   mining: z.strictObject({ min_support: z.number().min(0).max(1) }).default({ min_support: 0.8 }),
 });
 
@@ -100,8 +107,28 @@ const rejectedSchema = z.preprocess(
   ),
 );
 
+const CONFIG_FILE = ".invariant/config.yml";
+const USER_LLM_FIELDS = ["base_url", "api_key_env"] as const;
+const DEFAULT_API_KEY_ENV: Record<LlmConfig["provider"], string> = {
+  anthropic: "ANTHROPIC_API_KEY",
+  "openai-compatible": "OPENAI_API_KEY",
+};
+
+/**
+ * The user config: `$XDG_CONFIG_HOME/invariant/config.yml`, or `~/.config/invariant/config.yml` when it is unset.
+ * A relative XDG_CONFIG_HOME is ignored, as the XDG spec requires: it would let the checkout supply the user config.
+ */
+export function userConfigPath(env: NodeJS.ProcessEnv): string {
+  const configHome = env.XDG_CONFIG_HOME;
+  return join(
+    configHome && isAbsolute(configHome) ? configHome : join(homedir(), ".config"),
+    "invariant",
+    "config.yml",
+  );
+}
+
 /** Loads and validates `.invariant/` under `root`. Throws InvariantFileError on any invalid file. */
-export function loadProject(root: string): Project {
+export function loadProject(root: string, env: NodeJS.ProcessEnv = process.env): Project {
   const absRoot = resolve(root);
   const dir = join(absRoot, ".invariant");
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
@@ -109,7 +136,7 @@ export function loadProject(root: string): Project {
   }
   return {
     root: absRoot,
-    config: loadFile(".invariant/config.yml", join(dir, "config.yml"), configSchema),
+    config: loadRepoConfig(join(dir, "config.yml"), userConfigPath(env)),
     invariants: loadInvariants(join(dir, "invariants")),
     baseline: loadJsonFile(".invariant/baseline.json", join(dir, "baseline.json"), baselineSchema),
     rejected: loadFile(".invariant/rejected.yml", join(dir, "rejected.yml"), rejectedSchema),
@@ -168,6 +195,48 @@ function byId(a: Invariant, b: Invariant): number {
   return a.id > b.id ? 1 : 0;
 }
 
+/**
+ * The LLM config of `project`, with the user config applied. The LLM server and the API key env var come only
+ * from the user config, never from the repository. Throws InvariantFileError on an invalid user config.
+ */
+export function loadLlmConfig(project: Project, env: NodeJS.ProcessEnv = process.env): LlmConfig {
+  const file = userConfigPath(env);
+  const user = loadUserLlm(file);
+  // Bind a custom server to the user's provider, so a repository cannot pick which key goes to it.
+  if (user.base_url !== undefined && user.provider === undefined) {
+    throw new InvariantError(`llm.provider is required with llm.base_url in ${file}`);
+  }
+  const provider = user.provider ?? project.config.llm.provider;
+  return {
+    provider,
+    model: user.model ?? project.config.llm.model,
+    api_key_env: user.api_key_env ?? DEFAULT_API_KEY_ENV[provider],
+    ...(user.base_url === undefined ? {} : { base_url: user.base_url }),
+  };
+}
+
+function loadRepoConfig(path: string, userConfig: string): Config {
+  return parseYamlFile(CONFIG_FILE, readRequired(CONFIG_FILE, path), configSchema, (doc) => {
+    const llm = llmFieldsOf(doc);
+    for (const field of USER_LLM_FIELDS) {
+      if (field in llm) {
+        throw new InvariantError(`llm.${field} is not allowed in ${CONFIG_FILE}; set it in ${userConfig}`);
+      }
+    }
+  });
+}
+
+function llmFieldsOf(doc: unknown): Record<string, unknown> {
+  if (typeof doc !== "object" || doc === null || !("llm" in doc)) return {};
+  const llm = (doc as { llm?: unknown }).llm;
+  return typeof llm === "object" && llm !== null ? (llm as Record<string, unknown>) : {};
+}
+
+function loadUserLlm(file: string): z.infer<typeof userLlmSchema> {
+  if (!existsSync(file)) return {};
+  return parseYamlFile(file, readFileSync(file, "utf8"), userConfigSchema).llm;
+}
+
 function loadFile<S extends z.ZodType>(label: string, path: string, schema: S): z.infer<S> {
   return parseYamlFile(label, readRequired(label, path), schema);
 }
@@ -191,13 +260,19 @@ function readRequired(label: string, path: string): string {
   return readFileSync(path, "utf8");
 }
 
-function parseYamlFile<S extends z.ZodType>(label: string, text: string, schema: S): z.infer<S> {
+function parseYamlFile<S extends z.ZodType>(
+  label: string,
+  text: string,
+  schema: S,
+  inspect?: (doc: unknown) => void,
+): z.infer<S> {
   let doc: unknown;
   try {
     doc = parseYaml(text);
   } catch (err) {
     throw new InvariantFileError(label, "(root)", messageOf(err));
   }
+  inspect?.(doc);
   return validate(label, schema, doc);
 }
 

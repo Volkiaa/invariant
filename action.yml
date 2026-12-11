@@ -11,7 +11,10 @@ inputs:
     required: false
     default: ${{ github.token }}
   llm-api-key:
-    description: API key for the LLM provider that mining uses; it goes into the env var named by llm.api_key_env
+    description: API key for the LLM provider that mining uses; it goes into the resolved key env var
+    required: false
+  llm-base-url:
+    description: Base URL of the LLM server; the runner writes it to its user config, never to the repository
     required: false
 runs:
   using: node24

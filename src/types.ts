@@ -51,9 +51,12 @@ export type Invariant = GuardInvariant | FlowInvariant | OrderInvariant | Forbid
 export type Candidate = DistributiveOmit<Invariant, "severity" | "owner"> & { rationale: string };
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export interface LlmConfig {
+export interface RepoLlmConfig {
   provider: "anthropic" | "openai-compatible";
   model: string;
+}
+
+export interface LlmConfig extends RepoLlmConfig {
   api_key_env: string;
   base_url?: string;
 }
@@ -61,7 +64,7 @@ export interface LlmConfig {
 export interface Config {
   version: 1;
   exclude: string[];
-  llm: LlmConfig;
+  llm: RepoLlmConfig;
   mining: { min_support: number };
 }
 

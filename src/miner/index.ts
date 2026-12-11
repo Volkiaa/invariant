@@ -8,7 +8,7 @@ import { buildFactIndex } from "../facts";
 import { createProvider } from "../llm";
 import { redact } from "../redact";
 import { candidateKey } from "../review/key";
-import { loadProject, parseInvariant } from "../schema";
+import { loadLlmConfig, loadProject, parseInvariant } from "../schema";
 import type {
   Candidate,
   CompletionRequest,
@@ -34,21 +34,21 @@ export interface MineOptions {
 
 /** The redacted mining request, built without sending it. */
 export async function mineRequest(root: string): Promise<MineRequest> {
-  const { config } = loadProject(root);
+  const llm = loadLlmConfig(loadProject(root));
   const facts = await buildFactIndex(root);
   return {
     system: SYSTEM_PROMPT,
     // Redact each string before serializing: JSON escapes quotes, and the assignment patterns need them.
     messages: [{ role: "user", content: JSON.stringify(facts, redactString, 2) }],
     temperature: 0,
-    model: config.llm.model,
-    provider: config.llm.provider,
+    model: llm.model,
+    provider: llm.provider,
   };
 }
 
 export async function mine(options: MineOptions): Promise<MiningReport> {
   const project = loadProject(options.root);
-  const provider = createProvider(project.config.llm, process.env);
+  const provider = createProvider(loadLlmConfig(project), process.env);
   const request = await mineRequest(project.root);
   return mineCandidates(project, await askCandidates(provider, request));
 }

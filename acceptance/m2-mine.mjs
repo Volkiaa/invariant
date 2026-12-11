@@ -1,7 +1,8 @@
 // Acceptance for docs/milestones/m2-mine.md. Run: pnpm build && node acceptance/m2-mine.mjs
 // Live criterion C14 runs only with INVARIANT_LIVE=1 and ANTHROPIC_API_KEY.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
@@ -46,12 +47,25 @@ function configure(dir, llm) {
   );
 }
 
-/** Fixture copy with init and config.yml pointing to the fake LLM server. */
+// The CLI children inherit process.env, so they read this user config, never the real one.
+process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "invariant-xdg-config-"));
+
+function configureUser(llmUrl) {
+  const dir = join(process.env.XDG_CONFIG_HOME, "invariant");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "config.yml"),
+    `${JSON.stringify({ llm: { provider: "openai-compatible", base_url: llmUrl, api_key_env: "FAKE_LLM_KEY" } })}\n`,
+  );
+}
+
+/** Fixture copy with init, config.yml for the fake model, and a user config pointing to the fake LLM server. */
 function minable(name, llmUrl) {
   const dir = copyFixture(name);
   const r = cli(dir, ["init"]);
   assert(r.code === 0, `init failed: ${r.stderr}`);
-  configure(dir, { provider: "openai-compatible", model: "fake-model", base_url: llmUrl, api_key_env: "FAKE_LLM_KEY" });
+  configure(dir, { provider: "openai-compatible", model: "fake-model" });
+  configureUser(llmUrl);
   commitAll(dir, "init");
   return dir;
 }
@@ -311,7 +325,7 @@ await criterion("C12", "scheduled mining opens a PR through the Git Data API", a
         eventName: "schedule",
         event: scheduleEvent,
         apiUrl: gh.url,
-        inputs: { mode: "mine", "llm-api-key": "fake-key" },
+        inputs: { mode: "mine", "llm-api-key": "fake-key", "llm-base-url": llm.url },
       });
       eq(r.code, 0, `exit code (stderr: ${r.stderr.slice(0, 500)})`);
       const reqs = gh.state.requests.filter((x) => x.method === "POST");
@@ -355,7 +369,7 @@ await criterion("C13", "no second mining PR, and no PR without new candidates", 
         eventName: "schedule",
         event: scheduleEvent,
         apiUrl: gh.url,
-        inputs: { mode: "mine", "llm-api-key": "fake-key" },
+        inputs: { mode: "mine", "llm-api-key": "fake-key", "llm-base-url": llm.url },
       });
       eq(r.code, 0, "exit code");
       eq(
@@ -377,7 +391,7 @@ await criterion("C13", "no second mining PR, and no PR without new candidates", 
         eventName: "schedule",
         event: scheduleEvent,
         apiUrl: gh.url,
-        inputs: { mode: "mine", "llm-api-key": "fake-key" },
+        inputs: { mode: "mine", "llm-api-key": "fake-key", "llm-base-url": llm.url },
       });
       eq(r.code, 0, "exit code");
       eq(gh.state.requests.filter((x) => x.method === "POST").length, 0, "POST requests without candidates");
@@ -391,7 +405,9 @@ if (LIVE && process.env.ANTHROPIC_API_KEY) {
   await criterion("C14", "live mining with Anthropic finds the admin guard", async () => {
     const dir = copyFixture("express-app");
     cli(dir, ["init"]);
-    const r = await cliAsync(dir, ["mine", "--json"]);
+    const r = await cliAsync(dir, ["mine", "--json"], {
+      XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), "invariant-xdg-config-")),
+    });
     eq(r.code, 0, `exit code (stderr: ${r.stderr.slice(0, 500)})`);
     const outlier = markerLocation(dir, "ref:x1");
     const readCandidate = (id) => parseYaml(readFileSync(join(dir, ".invariant/candidates", `${id}.yml`), "utf8"));
