@@ -95,6 +95,22 @@ describe("createProvider", () => {
     expect(failure.exitCode).toBe(2);
   });
 
+  it("openai-compatible without a base_url names the user config", async () => {
+    const failure = await thrownBy(() =>
+      createProvider(
+        { ...OPENAI, base_url: undefined },
+        {
+          OPENAI_API_KEY: "sk-test",
+          XDG_CONFIG_HOME: "/tmp/xdg",
+        },
+      ),
+    );
+    expect(failure.message).toBe(
+      "llm.base_url is required when provider is openai-compatible; set it in /tmp/xdg/invariant/config.yml",
+    );
+    expect(failure.exitCode).toBe(2);
+  });
+
   it("anthropic: posts to the Messages API and joins the text blocks", async () => {
     const server = await startServer({ status: 200, body: MESSAGE });
     closers.push(server.close);

@@ -1,13 +1,14 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as core from "@actions/core";
 import { getOctokit } from "@actions/github";
+import { stringify as stringifyYaml } from "yaml";
 import { baselineText, updateBaseline } from "../baseline";
 import { runCheck } from "../checker";
 import { InvariantError } from "../errors";
 import { mine } from "../miner";
-import { invariantToYaml, loadProject, parseInvariant } from "../schema";
-import type { Invariant, MiningReport } from "../types";
+import { invariantToYaml, loadLlmConfig, loadProject, parseInvariant } from "../schema";
+import type { Invariant, LlmConfig, MiningReport } from "../types";
 import { env, repository } from "./env";
 import { type Octokit, request } from "./github";
 
@@ -31,6 +32,16 @@ interface Base {
 const MINE_BRANCH_PREFIX = "invariant/mine-";
 const SHA_RE = /^[0-9a-f]{40}$/;
 
+/** Writes the runner's user config and returns the directory to use as XDG_CONFIG_HOME. */
+export function writeUserConfig(runnerTemp: string, provider: LlmConfig["provider"], baseUrl: string): string {
+  const dir = mkdtempSync(join(runnerTemp, "invariant-config-"));
+  if (baseUrl !== "") {
+    mkdirSync(join(dir, "invariant"));
+    writeFileSync(join(dir, "invariant", "config.yml"), stringifyYaml({ llm: { provider, base_url: baseUrl } }));
+  }
+  return dir;
+}
+
 /** Runs the Action in mine mode and returns the exit code. */
 export async function runMineMode(): Promise<number> {
   const root = env("GITHUB_WORKSPACE");
@@ -53,7 +64,13 @@ export async function runMineMode(): Promise<number> {
   }
 
   const project = loadProject(root);
-  process.env[project.config.llm.api_key_env] = llmKey;
+  // The workflow pairs llm-api-key with llm-base-url, so the repository provider only picks the request format.
+  process.env.XDG_CONFIG_HOME = writeUserConfig(
+    env("RUNNER_TEMP"),
+    project.config.llm.provider,
+    core.getInput("llm-base-url"),
+  );
+  process.env[loadLlmConfig(project).api_key_env] = llmKey;
   const report = await mine({ root });
   if (report.candidates.length === 0) {
     await writeSummary("Scheduled mining found no new candidate, so it opened nothing.");

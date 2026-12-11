@@ -6,7 +6,7 @@ import type { Baseline, Invariant } from "../types";
 
 const CONFIG = `version: 1
 exclude: []
-llm: { provider: anthropic, model: test, api_key_env: TEST_KEY }
+llm: { provider: anthropic, model: test }
 `;
 
 interface ExpectedInvariant {

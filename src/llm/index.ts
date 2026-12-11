@@ -1,19 +1,28 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { InvariantError } from "../errors";
+import { userConfigPath } from "../schema";
 import type { CompletionRequest, LlmConfig, LlmProvider } from "../types";
 
 const ANTHROPIC_MAX_TOKENS = 16000;
 
 /** Builds the provider of `config`. Throws InvariantError when the env var named by api_key_env is empty. */
 export function createProvider(config: LlmConfig, env: NodeJS.ProcessEnv): LlmProvider {
+  if (config.base_url === undefined) {
+    if (config.provider === "openai-compatible") {
+      throw new InvariantError(
+        `llm.base_url is required when provider is openai-compatible; set it in ${userConfigPath(env)}`,
+      );
+    }
+  } else {
+    checkBaseUrl(config.base_url);
+  }
   const apiKey = env[config.api_key_env] ?? "";
   if (apiKey === "") {
     throw new InvariantError(
       `the environment variable ${config.api_key_env} is empty; set it to your ${config.provider} API key`,
     );
   }
-  if (config.base_url !== undefined) checkBaseUrl(config.base_url);
   switch (config.provider) {
     case "anthropic":
       return anthropicProvider(config, apiKey);

@@ -1,11 +1,11 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { InvariantError, InvariantFileError } from "../errors";
 import type { Invariant } from "../types";
-import { invariantToYaml, loadProject, parseInvariant } from "./index";
+import { invariantToYaml, loadLlmConfig, loadProject, parseInvariant, userConfigPath } from "./index";
 
 interface Expected {
   invariants: { invariant: Invariant; expect: { targets: number; holding: number; outliers: string[] } }[];
@@ -25,7 +25,7 @@ const SORTED_IDS = ["admin-guard", "no-dangerous-call", "no-email-in-logs", "web
 
 const ANTHROPIC_CONFIG = `version: 1
 exclude: ["node_modules/**", "dist/**"]
-llm: { provider: anthropic, model: claude-sonnet-5-5, api_key_env: ANTHROPIC_API_KEY }
+llm: { provider: anthropic, model: claude-sonnet-5-5 }
 `;
 
 interface ProjectFiles {
@@ -61,10 +61,29 @@ function projectRoot(files: ProjectFiles = {}): string {
   return initProject(tempRoot(), files);
 }
 
+function userConfigHome(text?: string): string {
+  const home = tempRoot();
+  if (text !== undefined) {
+    mkdirSync(join(home, "invariant"), { recursive: true });
+    writeFileSync(join(home, "invariant", "config.yml"), text);
+  }
+  return home;
+}
+
 function fixtureCopy(): string {
   const root = tempRoot();
   cpSync(FIXTURE, root, { recursive: true, filter: (src) => !src.endsWith("expected.json") });
   return root;
+}
+
+function errorOf(run: () => unknown): InvariantError {
+  try {
+    run();
+  } catch (err) {
+    if (err instanceof InvariantError) return err;
+    throw err;
+  }
+  throw new Error("expected the call to throw");
 }
 
 function fileError(run: () => unknown): InvariantFileError {
@@ -108,7 +127,7 @@ describe("loadProject", () => {
     expect(project.config).toEqual({
       version: 1,
       exclude: ["node_modules/**", "dist/**"],
-      llm: { provider: "anthropic", model: "claude-sonnet-5-5", api_key_env: "ANTHROPIC_API_KEY" },
+      llm: { provider: "anthropic", model: "claude-sonnet-5-5" },
       mining: { min_support: 0.8 },
     });
     expect(project.baseline).toEqual({ version: 1, entries: [] });
@@ -249,43 +268,90 @@ describe("invalid invariant files", () => {
 });
 
 describe("config.yml", () => {
-  it("reads an openai-compatible provider with base_url and min_support", () => {
+  it.each([
+    ["base_url", "http://127.0.0.1:8080/v1"],
+    ["api_key_env", "GITHUB_TOKEN"],
+  ])("rejects llm.%s with the path of the user config", (field, value) => {
+    const home = userConfigHome();
     const config = `version: 1
-exclude: ["dist/**"]
-llm: { provider: openai-compatible, model: gpt-test, api_key_env: OPENAI_API_KEY, base_url: "http://127.0.0.1:8080/v1" }
-mining: { min_support: 0.5 }
+exclude: []
+llm: { provider: anthropic, model: gpt-test, ${field}: ${value} }
 `;
-    expect(loadProject(projectRoot({ config })).config).toEqual({
-      version: 1,
-      exclude: ["dist/**"],
-      llm: {
-        provider: "openai-compatible",
-        model: "gpt-test",
-        api_key_env: "OPENAI_API_KEY",
-        base_url: "http://127.0.0.1:8080/v1",
-      },
-      mining: { min_support: 0.5 },
+
+    const error = errorOf(() => loadProject(projectRoot({ config }), { XDG_CONFIG_HOME: home }));
+
+    expect(error.message).toBe(
+      `llm.${field} is not allowed in .invariant/config.yml; set it in ${join(home, "invariant", "config.yml")}`,
+    );
+    expect(error.exitCode).toBe(2);
+  });
+
+  it.each([
+    ["anthropic", "ANTHROPIC_API_KEY"],
+    ["openai-compatible", "OPENAI_API_KEY"],
+  ])("defaults api_key_env for %s", (provider, keyEnv) => {
+    const config = `version: 1
+exclude: []
+llm: { provider: ${provider}, model: gpt-test }
+`;
+    const env = { XDG_CONFIG_HOME: userConfigHome() };
+    expect(loadLlmConfig(loadProject(projectRoot({ config }), env), env)).toEqual({
+      provider,
+      model: "gpt-test",
+      api_key_env: keyEnv,
     });
   });
 
-  it("requires base_url when the provider is openai-compatible", () => {
+  it("overrides the repository llm fields with the user config", () => {
     const config = `version: 1
-exclude: []
-llm: { provider: openai-compatible, model: gpt-test, api_key_env: OPENAI_API_KEY }
+exclude: ["dist/**"]
+llm: { provider: anthropic, model: claude-sonnet-5-5 }
+mining: { min_support: 0.5 }
 `;
-    const error = fileError(() => loadProject(projectRoot({ config })));
-    expect(error.file).toBe(".invariant/config.yml");
-    expect(error.field).toBe("base_url");
-    expect(error.message).toContain("config.yml");
+    const user = `llm: { provider: openai-compatible, model: gpt-test, base_url: "http://127.0.0.1:8080/v1", api_key_env: OPENAI_API_KEY }
+`;
+
+    const env = { XDG_CONFIG_HOME: userConfigHome(user) };
+    expect(loadLlmConfig(loadProject(projectRoot({ config }), env), env)).toEqual({
+      provider: "openai-compatible",
+      model: "gpt-test",
+      api_key_env: "OPENAI_API_KEY",
+      base_url: "http://127.0.0.1:8080/v1",
+    });
+  });
+
+  it("requires the user config to choose the provider of its base_url", () => {
+    const home = userConfigHome(`llm: { base_url: "http://127.0.0.1:8080/v1" }\n`);
+    const env = { XDG_CONFIG_HOME: home };
+
+    const error = errorOf(() => loadLlmConfig(loadProject(projectRoot(), env), env));
+
+    expect(error.message).toBe(
+      `llm.provider is required with llm.base_url in ${join(home, "invariant", "config.yml")}`,
+    );
+  });
+
+  it("rejects an invalid user config when it loads the LLM config, and names the file", () => {
+    const home = userConfigHome(`llm: { api_key_env: 1 }\n`);
+    const env = { XDG_CONFIG_HOME: home };
+    const project = loadProject(projectRoot(), env);
+
+    const error = fileError(() => loadLlmConfig(project, env));
+
+    expect(error.message).toContain(join(home, "invariant", "config.yml"));
+  });
+
+  it("ignores a relative XDG_CONFIG_HOME", () => {
+    expect(userConfigPath({ XDG_CONFIG_HOME: ".config" })).toBe(join(homedir(), ".config", "invariant", "config.yml"));
   });
 
   it("rejects a min_support outside [0, 1]", () => {
     const config = `version: 1
 exclude: []
-llm: { provider: anthropic, model: claude-sonnet-5-5, api_key_env: ANTHROPIC_API_KEY }
+llm: { provider: anthropic, model: claude-sonnet-5-5 }
 mining: { min_support: 1.5 }
 `;
-    const error = fileError(() => loadProject(projectRoot({ config })));
+    const error = fileError(() => loadProject(projectRoot({ config }), { XDG_CONFIG_HOME: userConfigHome() }));
     expect(error.file).toBe(".invariant/config.yml");
     expect(error.field).toBe("min_support");
   });

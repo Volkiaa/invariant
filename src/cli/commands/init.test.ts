@@ -47,7 +47,7 @@ describe("runInit", () => {
     expect(parseYaml(readFileSync(join(root, ".invariant/config.yml"), "utf8"))).toEqual({
       version: 1,
       exclude: ["node_modules/**", "dist/**", "build/**", ".venv/**", "venv/**", ".next/**"],
-      llm: { provider: "anthropic", model: "claude-sonnet-5-5", api_key_env: "ANTHROPIC_API_KEY" },
+      llm: { provider: "anthropic", model: "claude-sonnet-5-5" },
       mining: { min_support: 0.8 },
     });
   });

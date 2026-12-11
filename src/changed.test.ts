@@ -71,7 +71,7 @@ describe("changedFiles", () => {
   it("drops the paths that config.exclude matches", async () => {
     writeFileSync(
       join(root, ".invariant", "config.yml"),
-      'version: 1\nexclude: ["src/lib/**"]\nllm: { provider: anthropic, model: test, api_key_env: TEST_KEY }\n',
+      'version: 1\nexclude: ["src/lib/**"]\nllm: { provider: anthropic, model: test }\n',
     );
     commit("exclude");
     write("src/lib/staged.js", "export const staged = 1;\n");

@@ -11,7 +11,7 @@ import { accept, acceptAll, reject } from "./index";
 
 const CONFIG = `version: 1
 exclude: ["node_modules/**"]
-llm: { provider: anthropic, model: test, api_key_env: TEST_KEY }
+llm: { provider: anthropic, model: test }
 `;
 
 const ADMIN_GUARD = {

@@ -67328,8 +67328,9 @@ function compare(a, b) {
 
 // src/schema/index.ts
 var import_yaml2 = __toESM(require_dist(), 1);
-import { lstatSync, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { basename, join as join2, resolve } from "node:path";
+import { existsSync as existsSync2, lstatSync, readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { basename, isAbsolute, join as join2, resolve } from "node:path";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -87089,19 +87090,22 @@ var invariantSchema = external_exports.discriminatedUnion("kind", [
   external_exports.strictObject({ ...invariantFields, kind: external_exports.literal("order"), order: orderParamsSchema }),
   external_exports.strictObject({ ...invariantFields, kind: external_exports.literal("forbidden"), forbidden: forbiddenParamsSchema })
 ]);
-var llmSchema = external_exports.strictObject({
-  provider: external_exports.enum(["anthropic", "openai-compatible"]),
-  model: external_exports.string(),
-  api_key_env: external_exports.string(),
-  base_url: external_exports.string().optional()
-}).refine((llm) => llm.provider !== "openai-compatible" || llm.base_url !== void 0, {
-  path: ["base_url"],
-  message: "required when provider is openai-compatible"
+var LLM_PROVIDERS = ["anthropic", "openai-compatible"];
+var repoLlmSchema = external_exports.strictObject({
+  provider: external_exports.enum(LLM_PROVIDERS),
+  model: external_exports.string()
 });
+var userLlmSchema = external_exports.strictObject({
+  provider: external_exports.enum(LLM_PROVIDERS).optional(),
+  model: external_exports.string().optional(),
+  base_url: external_exports.string().optional(),
+  api_key_env: external_exports.string().optional()
+});
+var userConfigSchema = external_exports.strictObject({ llm: userLlmSchema.default({}) });
 var configSchema = external_exports.strictObject({
   version: external_exports.literal(1),
   exclude: external_exports.array(external_exports.string()),
-  llm: llmSchema,
+  llm: repoLlmSchema,
   mining: external_exports.strictObject({ min_support: external_exports.number().min(0).max(1) }).default({ min_support: 0.8 })
 });
 var baselineSchema = external_exports.strictObject({
@@ -87126,7 +87130,21 @@ var rejectedSchema = external_exports.preprocess(
     })
   )
 );
-function loadProject(root) {
+var CONFIG_FILE = ".invariant/config.yml";
+var USER_LLM_FIELDS = ["base_url", "api_key_env"];
+var DEFAULT_API_KEY_ENV = {
+  anthropic: "ANTHROPIC_API_KEY",
+  "openai-compatible": "OPENAI_API_KEY"
+};
+function userConfigPath(env2) {
+  const configHome = env2.XDG_CONFIG_HOME;
+  return join2(
+    configHome && isAbsolute(configHome) ? configHome : join2(homedir2(), ".config"),
+    "invariant",
+    "config.yml"
+  );
+}
+function loadProject(root, env2 = process.env) {
   const absRoot = resolve(root);
   const dir = join2(absRoot, ".invariant");
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
@@ -87134,7 +87152,7 @@ function loadProject(root) {
   }
   return {
     root: absRoot,
-    config: loadFile(".invariant/config.yml", join2(dir, "config.yml"), configSchema),
+    config: loadRepoConfig(join2(dir, "config.yml"), userConfigPath(env2)),
     invariants: loadInvariants(join2(dir, "invariants")),
     baseline: loadJsonFile(".invariant/baseline.json", join2(dir, "baseline.json"), baselineSchema),
     rejected: loadFile(".invariant/rejected.yml", join2(dir, "rejected.yml"), rejectedSchema)
@@ -87180,6 +87198,39 @@ function byId(a, b) {
   if (a.id < b.id) return -1;
   return a.id > b.id ? 1 : 0;
 }
+function loadLlmConfig(project, env2 = process.env) {
+  const file2 = userConfigPath(env2);
+  const user = loadUserLlm(file2);
+  if (user.base_url !== void 0 && user.provider === void 0) {
+    throw new InvariantError(`llm.provider is required with llm.base_url in ${file2}`);
+  }
+  const provider = user.provider ?? project.config.llm.provider;
+  return {
+    provider,
+    model: user.model ?? project.config.llm.model,
+    api_key_env: user.api_key_env ?? DEFAULT_API_KEY_ENV[provider],
+    ...user.base_url === void 0 ? {} : { base_url: user.base_url }
+  };
+}
+function loadRepoConfig(path5, userConfig) {
+  return parseYamlFile(CONFIG_FILE, readRequired(CONFIG_FILE, path5), configSchema, (doc) => {
+    const llm = llmFieldsOf(doc);
+    for (const field of USER_LLM_FIELDS) {
+      if (field in llm) {
+        throw new InvariantError(`llm.${field} is not allowed in ${CONFIG_FILE}; set it in ${userConfig}`);
+      }
+    }
+  });
+}
+function llmFieldsOf(doc) {
+  if (typeof doc !== "object" || doc === null || !("llm" in doc)) return {};
+  const llm = doc.llm;
+  return typeof llm === "object" && llm !== null ? llm : {};
+}
+function loadUserLlm(file2) {
+  if (!existsSync2(file2)) return {};
+  return parseYamlFile(file2, readFileSync2(file2, "utf8"), userConfigSchema).llm;
+}
 function loadFile(label, path5, schema) {
   return parseYamlFile(label, readRequired(label, path5), schema);
 }
@@ -87199,13 +87250,14 @@ function readRequired(label, path5) {
   if (!stat3.isFile()) throw new InvariantFileError(label, "(root)", "must be a regular file, not a symlink");
   return readFileSync2(path5, "utf8");
 }
-function parseYamlFile(label, text, schema) {
+function parseYamlFile(label, text, schema, inspect) {
   let doc;
   try {
     doc = (0, import_yaml2.parse)(text);
   } catch (err) {
     throw new InvariantFileError(label, "(root)", messageOf(err));
   }
+  inspect?.(doc);
   return validate2(label, schema, doc);
 }
 function validate2(label, schema, doc) {
@@ -87653,8 +87705,9 @@ function pullRequestPayload() {
 }
 
 // src/action/mine.ts
-import { readFileSync as readFileSync6 } from "node:fs";
+import { mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join7 } from "node:path";
+var import_yaml4 = __toESM(require_dist(), 1);
 
 // src/miner/index.ts
 var import_yaml3 = __toESM(require_dist(), 1);
@@ -113953,13 +114006,21 @@ _a7 = brand_privateBedrockClient;
 // src/llm/index.ts
 var ANTHROPIC_MAX_TOKENS = 16e3;
 function createProvider(config2, env2) {
+  if (config2.base_url === void 0) {
+    if (config2.provider === "openai-compatible") {
+      throw new InvariantError(
+        `llm.base_url is required when provider is openai-compatible; set it in ${userConfigPath(env2)}`
+      );
+    }
+  } else {
+    checkBaseUrl(config2.base_url);
+  }
   const apiKey = env2[config2.api_key_env] ?? "";
   if (apiKey === "") {
     throw new InvariantError(
       `the environment variable ${config2.api_key_env} is empty; set it to your ${config2.provider} API key`
     );
   }
-  if (config2.base_url !== void 0) checkBaseUrl(config2.base_url);
   switch (config2.provider) {
     case "anthropic":
       return anthropicProvider(config2, apiKey);
@@ -114179,20 +114240,20 @@ function parseCandidateResponse(raw) {
 
 // src/miner/index.ts
 async function mineRequest(root) {
-  const { config: config2 } = loadProject(root);
+  const llm = loadLlmConfig(loadProject(root));
   const facts = await buildFactIndex(root);
   return {
     system: SYSTEM_PROMPT,
     // Redact each string before serializing: JSON escapes quotes, and the assignment patterns need them.
     messages: [{ role: "user", content: JSON.stringify(facts, redactString, 2) }],
     temperature: 0,
-    model: config2.llm.model,
-    provider: config2.llm.provider
+    model: llm.model,
+    provider: llm.provider
   };
 }
 async function mine(options) {
   const project = loadProject(options.root);
-  const provider = createProvider(project.config.llm, process.env);
+  const provider = createProvider(loadLlmConfig(project), process.env);
   const request3 = await mineRequest(project.root);
   return mineCandidates(project, await askCandidates(provider, request3));
 }
@@ -114323,6 +114384,14 @@ function messageOf2(error63) {
 // src/action/mine.ts
 var MINE_BRANCH_PREFIX = "invariant/mine-";
 var SHA_RE = /^[0-9a-f]{40}$/;
+function writeUserConfig(runnerTemp, provider, baseUrl2) {
+  const dir = mkdtempSync(join7(runnerTemp, "invariant-config-"));
+  if (baseUrl2 !== "") {
+    mkdirSync2(join7(dir, "invariant"));
+    writeFileSync2(join7(dir, "invariant", "config.yml"), (0, import_yaml4.stringify)({ llm: { provider, base_url: baseUrl2 } }));
+  }
+  return dir;
+}
 async function runMineMode() {
   const root = env("GITHUB_WORKSPACE");
   const [owner, repo] = repository();
@@ -114341,7 +114410,12 @@ async function runMineMode() {
     return 0;
   }
   const project = loadProject(root);
-  process.env[project.config.llm.api_key_env] = llmKey;
+  process.env.XDG_CONFIG_HOME = writeUserConfig(
+    env("RUNNER_TEMP"),
+    project.config.llm.provider,
+    getInput("llm-base-url")
+  );
+  process.env[loadLlmConfig(project).api_key_env] = llmKey;
   const report = await mine({ root });
   if (report.candidates.length === 0) {
     await writeSummary("Scheduled mining found no new candidate, so it opened nothing.");

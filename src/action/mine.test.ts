@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
+import { startFakeGitHub } from "../../test/harness/fake-github.mjs";
+import { startFakeLlm } from "../../test/harness/fake-llm.mjs";
 import type { MiningReport } from "../types";
-import { checkMinedHead, findMiningPull, pullRequestBody } from "./mine";
+import { checkMinedHead, findMiningPull, pullRequestBody, runMineMode } from "./mine";
+
+const REPO_CONFIG = `version: 1
+exclude: ["node_modules/**"]
+llm: { provider: openai-compatible, model: fake-model }
+mining: { min_support: 0.5 }
+`;
 
 const report: MiningReport = {
   prompt_version: 1,
@@ -61,5 +73,59 @@ describe("checkMinedHead", () => {
 
   it("accepts the checked-out head", () => {
     expect(() => checkMinedHead("a".repeat(40), "a".repeat(40), "main")).not.toThrow();
+  });
+});
+
+describe("runMineMode", () => {
+  const roots: string[] = [];
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("writes llm-base-url to the user config and puts the key in the resolved env var", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "invariant-action-repo-"));
+    const runnerTemp = mkdtempSync(join(tmpdir(), "invariant-action-temp-"));
+    roots.push(repo, runnerTemp);
+    mkdirSync(join(repo, ".invariant"));
+    writeFileSync(join(repo, ".invariant/config.yml"), REPO_CONFIG);
+    writeFileSync(join(repo, ".invariant/baseline.json"), '{"version":1,"entries":[]}\n');
+    writeFileSync(join(repo, ".invariant/rejected.yml"), "[]\n");
+    const summary = join(runnerTemp, "summary.md");
+    writeFileSync(summary, "");
+    const llm = await startFakeLlm(['{"candidates":[]}']);
+    const github = await startFakeGitHub();
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      vi.stubEnv("GITHUB_WORKSPACE", repo);
+      vi.stubEnv("GITHUB_REPOSITORY", "acme/app");
+      vi.stubEnv("GITHUB_API_URL", github.url);
+      vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+      vi.stubEnv("RUNNER_TEMP", runnerTemp);
+      vi.stubEnv("XDG_CONFIG_HOME", mkdtempSync(join(tmpdir(), "invariant-action-xdg-")));
+      vi.stubEnv("INPUT_GITHUB-TOKEN", "fake-token");
+      vi.stubEnv("INPUT_LLM-API-KEY", "fake-key");
+      vi.stubEnv("INPUT_LLM-BASE-URL", llm.url);
+      vi.stubEnv("OPENAI_API_KEY", "");
+
+      expect(await runMineMode()).toBe(0);
+
+      expect(llm.state.requests).toHaveLength(1);
+      expect(process.env.OPENAI_API_KEY).toBe("fake-key");
+      const [configHome] = readdirSync(runnerTemp).filter((name) => name.startsWith("invariant-config-"));
+      if (configHome === undefined) throw new Error("the Action wrote no user config under RUNNER_TEMP");
+      expect(parseYaml(readFileSync(join(runnerTemp, configHome, "invariant/config.yml"), "utf8"))).toEqual({
+        llm: { provider: "openai-compatible", base_url: llm.url },
+      });
+      expect(parseYaml(readFileSync(join(repo, ".invariant/config.yml"), "utf8")).llm).toEqual({
+        provider: "openai-compatible",
+        model: "fake-model",
+      });
+    } finally {
+      await llm.close();
+      await github.close();
+    }
   });
 });

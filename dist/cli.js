@@ -52887,8 +52887,9 @@ import { promisify } from "node:util";
 
 // src/schema/index.ts
 var import_yaml = __toESM(require_dist(), 1);
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join as join2, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join as join2, resolve } from "node:path";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -72648,19 +72649,22 @@ var invariantSchema = external_exports.discriminatedUnion("kind", [
   external_exports.strictObject({ ...invariantFields, kind: external_exports.literal("order"), order: orderParamsSchema }),
   external_exports.strictObject({ ...invariantFields, kind: external_exports.literal("forbidden"), forbidden: forbiddenParamsSchema })
 ]);
-var llmSchema = external_exports.strictObject({
-  provider: external_exports.enum(["anthropic", "openai-compatible"]),
-  model: external_exports.string(),
-  api_key_env: external_exports.string(),
-  base_url: external_exports.string().optional()
-}).refine((llm) => llm.provider !== "openai-compatible" || llm.base_url !== void 0, {
-  path: ["base_url"],
-  message: "required when provider is openai-compatible"
+var LLM_PROVIDERS = ["anthropic", "openai-compatible"];
+var repoLlmSchema = external_exports.strictObject({
+  provider: external_exports.enum(LLM_PROVIDERS),
+  model: external_exports.string()
 });
+var userLlmSchema = external_exports.strictObject({
+  provider: external_exports.enum(LLM_PROVIDERS).optional(),
+  model: external_exports.string().optional(),
+  base_url: external_exports.string().optional(),
+  api_key_env: external_exports.string().optional()
+});
+var userConfigSchema = external_exports.strictObject({ llm: userLlmSchema.default({}) });
 var configSchema = external_exports.strictObject({
   version: external_exports.literal(1),
   exclude: external_exports.array(external_exports.string()),
-  llm: llmSchema,
+  llm: repoLlmSchema,
   mining: external_exports.strictObject({ min_support: external_exports.number().min(0).max(1) }).default({ min_support: 0.8 })
 });
 var baselineSchema = external_exports.strictObject({
@@ -72685,7 +72689,21 @@ var rejectedSchema = external_exports.preprocess(
     })
   )
 );
-function loadProject(root) {
+var CONFIG_FILE = ".invariant/config.yml";
+var USER_LLM_FIELDS = ["base_url", "api_key_env"];
+var DEFAULT_API_KEY_ENV = {
+  anthropic: "ANTHROPIC_API_KEY",
+  "openai-compatible": "OPENAI_API_KEY"
+};
+function userConfigPath(env) {
+  const configHome = env.XDG_CONFIG_HOME;
+  return join2(
+    configHome && isAbsolute(configHome) ? configHome : join2(homedir(), ".config"),
+    "invariant",
+    "config.yml"
+  );
+}
+function loadProject(root, env = process.env) {
   const absRoot = resolve(root);
   const dir = join2(absRoot, ".invariant");
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
@@ -72693,7 +72711,7 @@ function loadProject(root) {
   }
   return {
     root: absRoot,
-    config: loadFile(".invariant/config.yml", join2(dir, "config.yml"), configSchema),
+    config: loadRepoConfig(join2(dir, "config.yml"), userConfigPath(env)),
     invariants: loadInvariants(join2(dir, "invariants")),
     baseline: loadJsonFile(".invariant/baseline.json", join2(dir, "baseline.json"), baselineSchema),
     rejected: loadFile(".invariant/rejected.yml", join2(dir, "rejected.yml"), rejectedSchema)
@@ -72739,6 +72757,39 @@ function byId(a, b) {
   if (a.id < b.id) return -1;
   return a.id > b.id ? 1 : 0;
 }
+function loadLlmConfig(project, env = process.env) {
+  const file2 = userConfigPath(env);
+  const user = loadUserLlm(file2);
+  if (user.base_url !== void 0 && user.provider === void 0) {
+    throw new InvariantError(`llm.provider is required with llm.base_url in ${file2}`);
+  }
+  const provider = user.provider ?? project.config.llm.provider;
+  return {
+    provider,
+    model: user.model ?? project.config.llm.model,
+    api_key_env: user.api_key_env ?? DEFAULT_API_KEY_ENV[provider],
+    ...user.base_url === void 0 ? {} : { base_url: user.base_url }
+  };
+}
+function loadRepoConfig(path7, userConfig) {
+  return parseYamlFile(CONFIG_FILE, readRequired(CONFIG_FILE, path7), configSchema, (doc) => {
+    const llm = llmFieldsOf(doc);
+    for (const field of USER_LLM_FIELDS) {
+      if (field in llm) {
+        throw new InvariantError(`llm.${field} is not allowed in ${CONFIG_FILE}; set it in ${userConfig}`);
+      }
+    }
+  });
+}
+function llmFieldsOf(doc) {
+  if (typeof doc !== "object" || doc === null || !("llm" in doc)) return {};
+  const llm = doc.llm;
+  return typeof llm === "object" && llm !== null ? llm : {};
+}
+function loadUserLlm(file2) {
+  if (!existsSync(file2)) return {};
+  return parseYamlFile(file2, readFileSync(file2, "utf8"), userConfigSchema).llm;
+}
 function loadFile(label, path7, schema) {
   return parseYamlFile(label, readRequired(label, path7), schema);
 }
@@ -72758,13 +72809,14 @@ function readRequired(label, path7) {
   if (!stat2.isFile()) throw new InvariantFileError(label, "(root)", "must be a regular file, not a symlink");
   return readFileSync(path7, "utf8");
 }
-function parseYamlFile(label, text, schema) {
+function parseYamlFile(label, text, schema, inspect) {
   let doc;
   try {
     doc = (0, import_yaml.parse)(text);
   } catch (err) {
     throw new InvariantFileError(label, "(root)", messageOf(err));
   }
+  inspect?.(doc);
   return validate2(label, schema, doc);
 }
 function validate2(label, schema, doc) {
@@ -73327,7 +73379,7 @@ import { execFile as execFile2 } from "node:child_process";
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir as homedir2, tmpdir } from "node:os";
 import { dirname, join as join3, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -73357,7 +73409,7 @@ function opengrepAsset(platform, arch) {
   return asset;
 }
 function opengrepCachePath(env) {
-  const cacheHome = env.XDG_CACHE_HOME || join3(env.HOME ?? homedir(), ".cache");
+  const cacheHome = env.XDG_CACHE_HOME || join3(env.HOME ?? homedir2(), ".cache");
   return join3(cacheHome, "invariant", `opengrep-${OPENGREP_VERSION}`);
 }
 var ensured;
@@ -73678,8 +73730,8 @@ async function runCompileCommand(root, id) {
 }
 
 // src/agents-export/index.ts
-import { existsSync, lstatSync as lstatSync2, readFileSync as readFileSync2, realpathSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep as sep2 } from "node:path";
+import { existsSync as existsSync2, lstatSync as lstatSync2, readFileSync as readFileSync2, realpathSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, isAbsolute as isAbsolute2, relative, resolve as resolve2, sep as sep2 } from "node:path";
 var START_MARKER = "<!-- invariant:start -->";
 var END_MARKER = "<!-- invariant:end -->";
 var HEADING = "## Security invariants";
@@ -73718,7 +73770,7 @@ function applySection(text, section, target) {
 function exportAgents(root, target) {
   const project = loadProject(root);
   const file2 = targetPath(project.root, target);
-  const existing = existsSync(file2) ? readFileSync2(file2, "utf8") : null;
+  const existing = existsSync2(file2) ? readFileSync2(file2, "utf8") : null;
   writeFileSync2(file2, applySection(existing, renderSection(project.invariants), target));
   return file2;
 }
@@ -73735,7 +73787,7 @@ function targetPath(root, target) {
   const file2 = resolve2(root, target);
   const outside = (path7, base) => {
     const rel = relative(base, path7);
-    return rel === "" || rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute(rel);
+    return rel === "" || rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute2(rel);
   };
   if (outside(file2, root)) throw new InvariantError(`--target ${target} must be a file inside ${root}`);
   const realRoot = realpathSync(root);
@@ -73762,13 +73814,13 @@ async function runExportAgentsCommand(root, opts) {
 }
 
 // src/cli/commands/init.ts
-import { appendFileSync, existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { appendFileSync, existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join4 } from "node:path";
 var DIR = ".invariant";
 var CANDIDATES_IGNORE = ".invariant/candidates/";
 var CONFIG_YML = `version: 1
 exclude: ["node_modules/**", "dist/**", "build/**", ".venv/**", "venv/**", ".next/**"]
-llm: { provider: anthropic, model: claude-sonnet-5-5, api_key_env: ANTHROPIC_API_KEY }
+llm: { provider: anthropic, model: claude-sonnet-5-5 }
 mining: { min_support: 0.8 }
 `;
 var BASELINE = { version: 1, entries: [] };
@@ -73779,7 +73831,7 @@ function registerInit(program2) {
 }
 async function runInit(root) {
   const dir = join4(root, DIR);
-  if (existsSync2(dir)) throw new InvariantError(`${DIR}/ already exists in ${root}`);
+  if (existsSync3(dir)) throw new InvariantError(`${DIR}/ already exists in ${root}`);
   mkdirSync2(join4(dir, "invariants"), { recursive: true });
   writeFileSync3(join4(dir, "config.yml"), CONFIG_YML);
   writeFileSync3(join4(dir, "baseline.json"), `${JSON.stringify(BASELINE)}
@@ -73795,7 +73847,7 @@ async function runInit(root) {
 }
 function ignoreCandidates(root) {
   const file2 = join4(root, ".gitignore");
-  const text = existsSync2(file2) ? readFileSync3(file2, "utf8") : "";
+  const text = existsSync3(file2) ? readFileSync3(file2, "utf8") : "";
   if (text.split("\n").includes(CANDIDATES_IGNORE)) return false;
   const separator = text === "" || text.endsWith("\n") ? "" : "\n";
   appendFileSync(file2, `${separator}${CANDIDATES_IGNORE}
@@ -73805,7 +73857,7 @@ function ignoreCandidates(root) {
 
 // src/mcp/index.ts
 import { lstatSync as lstatSync3, readlinkSync, realpathSync as realpathSync2, statSync } from "node:fs";
-import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative as relative2, resolve as resolve3, sep as sep3 } from "node:path";
+import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute3, join as join5, relative as relative2, resolve as resolve3, sep as sep3 } from "node:path";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v3/helpers/util.js
 var util;
@@ -83514,7 +83566,7 @@ function repoRelative(realRoot, file2) {
   return real.split(sep3).join("/");
 }
 function isOutside(rel) {
-  return rel === ".." || rel.startsWith(`..${sep3}`) || isAbsolute2(rel);
+  return rel === ".." || rel.startsWith(`..${sep3}`) || isAbsolute3(rel);
 }
 function outsidePath(file2) {
   return new InvariantError(`path is outside the repository: ${file2}`);
@@ -109866,13 +109918,21 @@ _a7 = brand_privateBedrockClient;
 // src/llm/index.ts
 var ANTHROPIC_MAX_TOKENS = 16e3;
 function createProvider(config2, env) {
+  if (config2.base_url === void 0) {
+    if (config2.provider === "openai-compatible") {
+      throw new InvariantError(
+        `llm.base_url is required when provider is openai-compatible; set it in ${userConfigPath(env)}`
+      );
+    }
+  } else {
+    checkBaseUrl(config2.base_url);
+  }
   const apiKey = env[config2.api_key_env] ?? "";
   if (apiKey === "") {
     throw new InvariantError(
       `the environment variable ${config2.api_key_env} is empty; set it to your ${config2.provider} API key`
     );
   }
-  if (config2.base_url !== void 0) checkBaseUrl(config2.base_url);
   switch (config2.provider) {
     case "anthropic":
       return anthropicProvider(config2, apiKey);
@@ -110092,20 +110152,20 @@ function parseCandidateResponse(raw) {
 
 // src/miner/index.ts
 async function mineRequest(root) {
-  const { config: config2 } = loadProject(root);
+  const llm = loadLlmConfig(loadProject(root));
   const facts = await buildFactIndex(root);
   return {
     system: SYSTEM_PROMPT,
     // Redact each string before serializing: JSON escapes quotes, and the assignment patterns need them.
     messages: [{ role: "user", content: JSON.stringify(facts, redactString, 2) }],
     temperature: 0,
-    model: config2.llm.model,
-    provider: config2.llm.provider
+    model: llm.model,
+    provider: llm.provider
   };
 }
 async function mine(options) {
   const project = loadProject(options.root);
-  const provider = createProvider(project.config.llm, process.env);
+  const provider = createProvider(loadLlmConfig(project), process.env);
   const request = await mineRequest(project.root);
   return mineCandidates(project, await askCandidates(provider, request));
 }
@@ -110270,7 +110330,7 @@ function formatReport(report) {
 
 // src/review/index.ts
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync3, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { join as join10 } from "node:path";
 
 // node_modules/.pnpm/@inquirer+core@13.0.0_@types+node@22.20.7/node_modules/@inquirer/core/dist/lib/key.js
@@ -112234,11 +112294,11 @@ function reject(root, id) {
   assertId(id);
   const candidate = candidatePath(root, id);
   const invariantFile = invariantPath(root, id);
-  const hasCandidate = existsSync3(candidate);
+  const hasCandidate = existsSync4(candidate);
   let source;
   if (hasCandidate) {
     source = parseInvariant(candidateLabel(id), readFileSync6(candidate, "utf8"));
-  } else if (existsSync3(invariantFile)) {
+  } else if (existsSync4(invariantFile)) {
     source = parseInvariant(invariantLabel(id), readFileSync6(invariantFile, "utf8"));
   }
   if (!source) throw new InvariantError(`no candidate or invariant with id "${id}"`);
@@ -112345,13 +112405,13 @@ function openEditor(path7) {
 }
 function readCandidate(root, id) {
   const path7 = candidatePath(root, id);
-  if (!existsSync3(path7)) throw new InvariantError(`no candidate with id "${id}"`);
+  if (!existsSync4(path7)) throw new InvariantError(`no candidate with id "${id}"`);
   const text = readFileSync6(path7, "utf8");
   return { invariant: parseInvariant(candidateLabel(id), text), text };
 }
 function candidateIds(root) {
   const directory = join10(root, CANDIDATE_DIR);
-  if (!existsSync3(directory)) return [];
+  if (!existsSync4(directory)) return [];
   return readdirSync3(directory).filter((name) => name.endsWith(".yml")).map((name) => name.slice(0, -".yml".length)).sort(compareText);
 }
 function assertId(id) {
