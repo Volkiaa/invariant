@@ -87374,7 +87374,8 @@ function date4(params) {
 
 // src/schema/index.ts
 var ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
-var NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/;
+var SEGMENT = String.raw`(?!\$[A-Z_][A-Z0-9_]*(?:\.|$))[A-Za-z_$][A-Za-z0-9_$]*`;
+var NAME_RE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})*$`);
 var SOURCE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var guardParamsSchema = external_exports.strictObject({
   framework: external_exports.enum(FRAMEWORKS),

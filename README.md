@@ -154,7 +154,7 @@ An invariant is one file in `.invariant/invariants/`, named `<id>.yml`. Every fi
 | `owner` | Optional. Free text, for example `"@acme/security"`. |
 | `guard`, `flow`, `order`, `forbidden` | Required, exactly one. The params of the kind. |
 
-The names in `guard`, `first`, `then` and `call` are dotted identifiers: `^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$`. Field names in `flow.sources` are `^[A-Za-z_][A-Za-z0-9_]*$`. Sinks are ids of the Flow sink catalog. An invariant file comes from a pull request, so an invalid name exits `2` before Opengrep runs.
+The names in `guard`, `first`, `then` and `call` are dotted identifiers: `^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$`. A segment that is an Opengrep metavariable, such as `$X` or `$REQ_1`, is rejected, because it would match any call. Field names in `flow.sources` are `^[A-Za-z_][A-Za-z0-9_]*$`. Sinks are ids of the Flow sink catalog. An invariant file comes from a pull request, so an invalid name exits `2` before Opengrep runs.
 
 A guard needs one framework: `express`, `fastify`, `nextjs`, `django` or `fastapi`. Its optional `methods` list limits the targets to handlers of those HTTP methods: one or more of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS`, with no repeats. Omit `methods` to cover every handler of the framework in scope. Django rejects `methods`, because a view without a method decorator has no HTTP method in Opengrep.
 
