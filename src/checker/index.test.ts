@@ -146,6 +146,7 @@ describe("runCheck", () => {
         targets: 0,
         holding: 0,
         description: "Admin endpoints must check the admin role.",
+        guard: { framework: "express", guard: "requireAdmin" },
       },
     ]);
     expect(result.result).toBe("fail");

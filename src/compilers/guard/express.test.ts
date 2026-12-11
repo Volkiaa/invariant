@@ -2,10 +2,10 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { GuardInvariant, Match } from "../../types";
+import type { GuardInvariant, HttpMethod, Match } from "../../types";
 import { fixtureInvariant, markerLocation, REPO_ROOT, runCompiled } from "../testing";
 
-function expressGuard(guard: string): GuardInvariant {
+function expressGuard(guard: string, methods?: HttpMethod[]): GuardInvariant {
   return {
     id: "admin-guard",
     kind: "guard",
@@ -13,23 +13,48 @@ function expressGuard(guard: string): GuardInvariant {
     description: "Admin endpoints must check the admin role.",
     scope: ["src/**"],
     severity: "block",
-    guard: { framework: "express", guard },
+    guard: { framework: "express", guard, ...(methods === undefined ? {} : { methods }) },
   };
 }
 
 async function scanSample(
   files: Record<string, string>,
   guard = "requireAdmin",
+  methods?: HttpMethod[],
 ): Promise<{ targets: Match[]; violations: Match[] }> {
   const root = mkdtempSync(join(tmpdir(), "invariant-express-guard-"));
   for (const [file, source] of Object.entries(files)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), source);
   }
-  return runCompiled(expressGuard(guard), root);
+  return runCompiled(expressGuard(guard, methods), root);
 }
 
 describe("compileExpressGuard", () => {
+  it("limits the targets to the listed methods", async () => {
+    const { targets, violations } = await scanSample(
+      {
+        "src/app.js": `const router = Router();
+
+router.post("/guarded", requireAdmin, (req, res) => {
+  res.end();
+});
+router.post("/unguarded", (req, res) => {
+  res.end();
+});
+router.get("/read", (req, res) => {
+  res.end();
+});
+`,
+      },
+      "requireAdmin",
+      ["POST"],
+    );
+
+    expect(targets).toHaveLength(2);
+    expect(violations.map((m) => m.startLine)).toEqual([6]);
+  });
+
   it("reports the one unguarded handler of the express fixture", async () => {
     const { invariant, expect: expected } = fixtureInvariant("express-app", "guard");
     const root = mkdtempSync(join(tmpdir(), "invariant-express-app-"));

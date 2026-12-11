@@ -10,6 +10,7 @@ import {
   type ForbiddenParams,
   FRAMEWORKS,
   type GuardParams,
+  HTTP_METHODS,
   type Invariant,
   KINDS,
   LANGUAGES,
@@ -24,10 +25,20 @@ const ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/;
 const SOURCE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const guardParamsSchema = z.strictObject({
-  framework: z.enum(FRAMEWORKS),
-  guard: z.string().regex(NAME_RE),
-});
+const guardParamsSchema = z
+  .strictObject({
+    framework: z.enum(FRAMEWORKS),
+    guard: z.string().regex(NAME_RE),
+    methods: z
+      .array(z.enum(HTTP_METHODS))
+      .min(1, "must list at least one method")
+      .refine((methods) => new Set(methods).size === methods.length, "must not repeat a method")
+      .optional(),
+  })
+  .refine((guard) => guard.framework !== "django" || guard.methods === undefined, {
+    path: ["methods"],
+    message: "is not supported for django; a view without a method decorator has no method in Opengrep",
+  });
 
 const flowParamsSchema = z.strictObject({
   sources: z.array(z.string().regex(SOURCE_RE)).min(1, "must list at least one source"),

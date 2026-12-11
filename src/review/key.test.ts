@@ -34,4 +34,15 @@ describe("candidateKey", () => {
 
     expect(candidateKey(unsorted)).toBe(candidateKey(sorted));
   });
+
+  it("ignores the order of the guard methods", () => {
+    const guard: Invariant = {
+      ...NO_DANGEROUS_CALL,
+      kind: "guard",
+      guard: { framework: "express", guard: "requireAdmin", methods: ["POST", "DELETE"] },
+    };
+    const reordered: Invariant = { ...guard, guard: { ...guard.guard, methods: ["DELETE", "POST"] } };
+
+    expect(candidateKey(guard)).toBe(candidateKey(reordered));
+  });
 });

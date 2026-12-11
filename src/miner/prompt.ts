@@ -1,7 +1,7 @@
-import { FRAMEWORKS, KINDS, LANGUAGES, SINK_CATALOG_IDS } from "../types";
+import { FRAMEWORKS, HTTP_METHODS, KINDS, LANGUAGES, SINK_CATALOG_IDS } from "../types";
 
 /** The version of the prompt text: a prompt change needs a new version, and the report carries it. */
-export const PROMPT_VERSION = 1;
+export const PROMPT_VERSION = 2;
 
 export const SYSTEM_PROMPT = `You mine the security invariants of one repository from a fact index that deterministic extractors
 built from its code. A fact index holds the frameworks, the handlers with the guards and calls inside each one,
@@ -14,7 +14,12 @@ Return only one JSON object and no prose:
 Every candidate has id, kind, language, description, scope, rationale and exactly one params block named after
 its kind, and it has no severity and no owner:
 - kind is one of ${KINDS.join(", ")}; language is one of ${LANGUAGES.join(", ")}
-- guard params: {"framework": one of ${FRAMEWORKS.join(", ")}, "guard": <name of the guard>}
+- guard params: {"framework": one of ${FRAMEWORKS.join(", ")}, "guard": <name of the guard>,
+  "methods": [<optional HTTP method>]}
+- guard.methods limits the invariant to handlers of those methods: one or more of ${HTTP_METHODS.join(", ")}.
+  Omit it when every handler in the scope uses the same guard. Add it when the handlers in one scope differ
+  by method, as the write routes of a controller differ from its read routes. Do not set methods for django:
+  a Django view without a method decorator has no method in Opengrep.
 - flow params: {"sources": [<request field>], "sinks": [<sink catalog id>]}, where a sink catalog id is one of
   ${SINK_CATALOG_IDS.join(", ")}
 - order params: {"first": <callee>, "then": <callee>}

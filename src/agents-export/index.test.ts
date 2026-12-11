@@ -73,6 +73,7 @@ Run \`invariant check --changed\` before you commit. It checks the files you cha
 - severity: block
 - scope: \`src/routes/admin.js\`, \`src/api/**\`
 - description: Admin endpoints must check the admin role.
+- guard: express requireAdmin
 
 ### no-dangerous-call
 
@@ -82,6 +83,15 @@ Run \`invariant check --changed\` before you commit. It checks the files you cha
 - description: child_process.exec must not be used.
 
 ${END_MARKER}`);
+  });
+
+  it("shows the methods of a guard that limits them", () => {
+    const withMethods: Invariant = {
+      ...guard,
+      guard: { framework: "express", guard: "requireAdmin", methods: ["POST", "PUT"] },
+    };
+
+    expect(renderSection([withMethods])).toContain("- guard: express requireAdmin (methods: POST, PUT)");
   });
 });
 

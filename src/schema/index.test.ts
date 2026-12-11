@@ -166,6 +166,15 @@ describe("loadProject", () => {
     expect(parseInvariant("no-email-in-logs.yml", JSON.stringify(invariant))).toEqual(invariant);
   });
 
+  it("reads a guard restricted to some HTTP methods", () => {
+    const invariant = {
+      ...expectedInvariant("admin-guard"),
+      guard: { framework: "express", guard: "requireAdmin", methods: ["POST", "PUT"] },
+    };
+
+    expect(parseInvariant("admin-guard.yml", JSON.stringify(invariant))).toEqual(invariant);
+  });
+
   it("throws InvariantError when .invariant/ is missing", () => {
     const root = tempRoot();
     expect(() => loadProject(root)).toThrow(
@@ -251,6 +260,30 @@ const INVALID = [
     file: "admin-guard.yml",
     text: guardText({ guard: { framework: "koa", guard: "requireAdmin" } }),
     field: "framework",
+  },
+  {
+    title: "a lowercase guard method",
+    file: "admin-guard.yml",
+    text: guardText({ guard: { framework: "express", guard: "requireAdmin", methods: ["post"] } }),
+    field: "methods",
+  },
+  {
+    title: "a repeated guard method",
+    file: "admin-guard.yml",
+    text: guardText({ guard: { framework: "express", guard: "requireAdmin", methods: ["POST", "POST"] } }),
+    field: "methods",
+  },
+  {
+    title: "an empty guard methods list",
+    file: "admin-guard.yml",
+    text: guardText({ guard: { framework: "express", guard: "requireAdmin", methods: [] } }),
+    field: "methods",
+  },
+  {
+    title: "guard methods on a django view",
+    file: "admin-guard.yml",
+    text: guardText({ language: "python", guard: { framework: "django", guard: "require_admin", methods: ["POST"] } }),
+    field: "methods",
   },
   { title: "an unknown language", file: "admin-guard.yml", text: guardText({ language: "rust" }), field: "language" },
   { title: "an unknown severity", file: "admin-guard.yml", text: guardText({ severity: "error" }), field: "severity" },

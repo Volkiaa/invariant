@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { updateBaseline, writeBaseline } from "../../baseline";
 import { changedFiles } from "../../changed";
 import { runCheck } from "../../checker";
+import { formatGuard } from "../../guard";
 import { loadProject } from "../../schema";
 import { matchesScope } from "../../scope";
 import type { CheckResult, Violation } from "../../types";
@@ -71,7 +72,7 @@ function formatCheck(result: CheckResult): string {
   const lines = result.invariants.flatMap((invariant) =>
     (byInvariant.get(invariant.id) ?? []).map(
       (violation) =>
-        `${violation.file}:${violation.line} ${violation.invariant} [${violation.severity}] ${invariant.description}`,
+        `${violation.file}:${violation.line} ${violation.invariant} [${violation.severity}] ${invariant.description}${invariant.guard === undefined ? "" : ` (guard: ${formatGuard(invariant.guard)})`}`,
     ),
   );
   lines.push(`Baselined: ${result.violations.filter((violation) => violation.baselined).length}`);

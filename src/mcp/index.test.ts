@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { adoptExpressApp } from "../checker/testing";
+import { adoptExpressApp, expressInvariants, writeInvariant } from "../checker/testing";
 import { markerLocation, REPO_ROOT } from "../compilers/testing";
 import { InvariantError } from "../errors";
 import { loadProject } from "../schema";
@@ -50,11 +50,26 @@ describe("invariantsForFiles", () => {
       description: "Admin endpoints must check the admin role.",
       scope: ["src/routes/admin.js"],
       paths: ["src/routes/admin.js"],
+      guard: { framework: "express", guard: "requireAdmin" },
     });
 
     expect(invariantsForFiles(project, ["src/lib/report.js"]).map((invariant) => invariant.id)).toEqual([
       "no-dangerous-call",
     ]);
+  });
+
+  it("includes the guard and its methods", () => {
+    const admin = expressInvariants().find((entry) => entry.invariant.id === "admin-guard")?.invariant;
+    if (admin?.kind !== "guard") throw new Error("fixtures/express-app has no admin-guard invariant");
+    writeInvariant(root, { ...admin, guard: { ...admin.guard, methods: ["GET"] } });
+
+    const found = invariantsForFiles(loadProject(root), ["src/routes/admin.js"]);
+
+    expect(found.find((invariant) => invariant.id === "admin-guard")?.guard).toEqual({
+      framework: "express",
+      guard: "requireAdmin",
+      methods: ["GET"],
+    });
   });
 
   it("lists the given paths an invariant applies to, not the others", () => {

@@ -13,9 +13,13 @@ export type Framework = (typeof FRAMEWORKS)[number];
 export const SINK_CATALOG_IDS = ["log", "http-response", "analytics", "error-report"] as const;
 export type SinkCatalogId = (typeof SINK_CATALOG_IDS)[number];
 
+export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
 export interface GuardParams {
   framework: Framework;
   guard: string;
+  methods?: HttpMethod[];
 }
 
 export interface FlowParams {
@@ -145,6 +149,7 @@ export interface InvariantResult {
   targets: number;
   holding: number;
   description: string;
+  guard?: GuardParams;
 }
 
 export interface ResolvedBaselineEntry {

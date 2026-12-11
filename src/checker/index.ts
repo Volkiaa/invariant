@@ -84,6 +84,7 @@ async function checkProject(project: Project, options: CheckScope): Promise<Chec
       targets,
       holding: Math.max(0, targets - found.length),
       description: invariant.description,
+      ...(invariant.kind === "guard" ? { guard: invariant.guard } : {}),
     };
   });
 

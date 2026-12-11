@@ -2,10 +2,10 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { GuardInvariant } from "../../types";
+import type { GuardInvariant, HttpMethod } from "../../types";
 import { fixtureInvariant, markerLocation, runCompiled } from "../testing";
 
-function adminGuard(guard: string): GuardInvariant {
+function adminGuard(guard: string, methods?: HttpMethod[]): GuardInvariant {
   return {
     id: "admin-guard",
     kind: "guard",
@@ -13,25 +13,58 @@ function adminGuard(guard: string): GuardInvariant {
     description: "Admin endpoints must check the admin role.",
     scope: ["**/*.py"],
     severity: "block",
-    guard: { framework: "fastapi", guard },
+    guard: { framework: "fastapi", guard, ...(methods === undefined ? {} : { methods }) },
   };
 }
 
 async function scanSample(
   files: Record<string, string>,
   guard = "require_admin",
+  methods?: HttpMethod[],
 ): Promise<{ targets: string[]; violations: string[] }> {
   const root = mkdtempSync(join(tmpdir(), "invariant-fastapi-"));
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
   }
-  const { targets, violations } = await runCompiled(adminGuard(guard), root);
+  const { targets, violations } = await runCompiled(adminGuard(guard, methods), root);
   const at = (match: { file: string; startLine: number }) => `${match.file}:${match.startLine}`;
   return { targets: targets.map(at), violations: violations.map(at) };
 }
 
 describe("compileFastapiGuard", () => {
+  it("limits the targets to the listed methods", async () => {
+    const { targets, violations } = await scanSample(
+      {
+        "sample.py": `from fastapi import APIRouter, Depends
+from app.auth import require_admin
+
+router = APIRouter()
+
+
+@router.post("/guarded")
+def guarded(_=Depends(require_admin)):
+    return 1
+
+
+@router.post("/unguarded")
+def unguarded():
+    return 2
+
+
+@router.get("/read")
+def read():
+    return 3
+`,
+      },
+      "require_admin",
+      ["POST"],
+    );
+
+    expect(targets).toEqual(["sample.py:7", "sample.py:12"]);
+    expect(violations).toEqual(["sample.py:12"]);
+  });
+
   it("counts the fixture's handlers and reports only the unguarded one", async () => {
     const { invariant, expect: expected, root } = fixtureInvariant("fastapi-app", "guard");
     const copy = mkdtempSync(join(tmpdir(), "invariant-fastapi-app-"));

@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptExpressApp, expressInvariants } from "../../checker/testing";
+import { adoptExpressApp, expressInvariants, writeInvariant } from "../../checker/testing";
 import { runStatusCommand } from "./status";
 
 let root: string;
@@ -26,7 +26,18 @@ describe("runStatusCommand", () => {
 
     const out = stdout.join("");
     expect(out).toContain("admin-guard [block] violated 3/4 Admin endpoints must check the admin role.");
+    expect(out).toContain("(guard: express requireAdmin)");
     expect(out).toContain("no-dangerous-call [block] violated 9/10 child_process.exec must not be used.");
+  });
+
+  it("shows the methods of a guard that limits them", async () => {
+    const admin = expressInvariants().find((entry) => entry.invariant.id === "admin-guard")?.invariant;
+    if (admin?.kind !== "guard") throw new Error("fixtures/express-app has no admin-guard invariant");
+    writeInvariant(root, { ...admin, guard: { ...admin.guard, methods: ["GET"] } });
+
+    expect(await runStatusCommand(root, {})).toBe(0);
+
+    expect(stdout.join("")).toContain("(guard: express requireAdmin (methods: GET))");
   });
 
   it("prints the StatusResult JSON with --json", async () => {

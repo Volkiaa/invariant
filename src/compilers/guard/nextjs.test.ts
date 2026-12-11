@@ -2,10 +2,10 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { GuardInvariant } from "../../types";
+import type { GuardInvariant, HttpMethod } from "../../types";
 import { fixtureInvariant, markerLocation, runCompiled } from "../testing";
 
-function sampleInvariant(guard: string): GuardInvariant {
+function sampleInvariant(guard: string, methods?: HttpMethod[]): GuardInvariant {
   return {
     id: "sample-guard",
     kind: "guard",
@@ -13,20 +13,45 @@ function sampleInvariant(guard: string): GuardInvariant {
     description: "Handlers must call the guard.",
     scope: ["**"],
     severity: "block",
-    guard: { framework: "nextjs", guard },
+    guard: { framework: "nextjs", guard, ...(methods === undefined ? {} : { methods }) },
   };
 }
 
-async function scanSample(files: Record<string, string>, guard = "requireAdmin") {
+async function scanSample(files: Record<string, string>, guard = "requireAdmin", methods?: HttpMethod[]) {
   const root = mkdtempSync(join(tmpdir(), "invariant-nextjs-guard-"));
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
   }
-  return runCompiled(sampleInvariant(guard), root);
+  return runCompiled(sampleInvariant(guard, methods), root);
 }
 
 describe("compileNextjsGuard", () => {
+  it("limits the targets to the listed methods", async () => {
+    const result = await scanSample(
+      {
+        "app/api/admin/route.ts": `export async function POST() {
+  await requireAdmin();
+  return 1;
+}
+`,
+        "app/api/public/route.ts": `export async function POST() {
+  return 2;
+}
+
+export async function GET() {
+  return 3;
+}
+`,
+      },
+      "requireAdmin",
+      ["POST"],
+    );
+
+    expect(result.targets).toHaveLength(2);
+    expect(result.violations).toMatchObject([{ file: "app/api/public/route.ts", startLine: 1 }]);
+  });
+
   it("reports the unguarded admin route of the fixture", async () => {
     const { invariant, expect: expected, root } = fixtureInvariant("nextjs-app", "guard");
     const result = await runCompiled(invariant, root);

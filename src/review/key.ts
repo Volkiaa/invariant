@@ -15,7 +15,10 @@ function canonicalJson(value: unknown): string {
 }
 
 function paramsOf(invariant: Invariant): GuardParams | FlowParams | OrderParams | ForbiddenParams {
-  if (invariant.kind === "guard") return invariant.guard;
+  if (invariant.kind === "guard") {
+    const { methods } = invariant.guard;
+    return methods === undefined ? invariant.guard : { ...invariant.guard, methods: [...methods].sort(compareText) };
+  }
   if (invariant.kind === "flow") return invariant.flow;
   if (invariant.kind === "order") return invariant.order;
   return invariant.forbidden;

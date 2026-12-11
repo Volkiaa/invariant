@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptExpressApp, readBaseline, writeInvariant } from "../../checker/testing";
+import { adoptExpressApp, expressInvariants, readBaseline, writeInvariant } from "../../checker/testing";
 import { markerLocation } from "../../compilers/testing";
 import { InvariantError } from "../../errors";
 import type { CheckResult, Invariant } from "../../types";
@@ -75,6 +75,16 @@ describe("runCheckCommand", () => {
     expect(out.match(/ \[block\] /g)).toHaveLength(4);
     expect(out).toContain("Baselined: 0");
     expect(out).toMatch(/Result: fail\n$/);
+  });
+
+  it("shows the guard and its methods on a violation line", async () => {
+    const admin = expressInvariants().find((entry) => entry.invariant.id === "admin-guard")?.invariant;
+    if (admin?.kind !== "guard") throw new Error("fixtures/express-app has no admin-guard invariant");
+    writeInvariant(root, { ...admin, guard: { ...admin.guard, methods: ["GET"] } });
+
+    expect(await runCheckCommand(root, {})).toBe(1);
+
+    expect(stdout.join("")).toContain("(guard: express requireAdmin (methods: GET))");
   });
 
   it("prints only the CheckResult JSON with --json", async () => {
