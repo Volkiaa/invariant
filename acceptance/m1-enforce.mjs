@@ -516,7 +516,8 @@ if (LIVE) {
     }
     eq(run?.conclusion, "failure", "workflow conclusion");
     const comments = JSON.parse(sh("gh", ["api", `repos/${SANDBOX}/pulls/${number}/comments`]).stdout);
-    eq(comments.length, 1, "review comments");
+    // Code scanning also comments on the alert; C20 counts only the Action's comments.
+    eq(comments.filter((c) => c.user.login === "github-actions[bot]").length, 1, "review comments from the Action");
     const alerts = JSON.parse(
       sh("gh", ["api", `repos/${SANDBOX}/code-scanning/alerts?ref=refs/pull/${number}/merge&state=open`]).stdout,
     );
