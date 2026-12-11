@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { InvariantError } from "../errors";
 import { userConfigPath } from "../schema";
 import type { CompletionRequest, LlmConfig, LlmProvider } from "../types";
+import { CLI_VERSION } from "../version";
 
 const ANTHROPIC_MAX_TOKENS = 16000;
 
@@ -60,7 +62,12 @@ function anthropicParams(config: LlmConfig, request: CompletionRequest) {
 }
 
 function openAiCompatibleProvider(config: LlmConfig, apiKey: string): LlmProvider {
-  const client = new OpenAI({ apiKey, baseURL: config.base_url });
+  const client = new OpenAI({
+    apiKey,
+    baseURL: config.base_url,
+    // OpenCode Go rejects a request without its own session id; other servers ignore the unknown header.
+    defaultHeaders: { "user-agent": `invariant-cli/${CLI_VERSION}`, "x-opencode-session": randomUUID() },
+  });
   return {
     complete: (request) =>
       completeWith("openai-compatible", apiKey, async () => {

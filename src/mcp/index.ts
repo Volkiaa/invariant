@@ -8,8 +8,7 @@ import { InvariantError } from "../errors";
 import { loadProject } from "../schema";
 import { matchesScope } from "../scope";
 import type { Invariant, Project } from "../types";
-
-declare const __VERSION__: string;
+import { CLI_VERSION } from "../version";
 
 export interface InvariantsForFiles {
   id: string;
@@ -91,7 +90,7 @@ function jsonResult(value: unknown): { content: { type: "text"; text: string }[]
 export function createMcpServer(root: string): McpServer {
   const server = new McpServer({
     name: "invariant",
-    version: typeof __VERSION__ === "string" ? __VERSION__ : "0.0.0-dev",
+    version: CLI_VERSION,
   });
   const inputSchema = { paths: z.array(z.string()).describe("Paths relative to the repository root") };
 

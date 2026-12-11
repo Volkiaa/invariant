@@ -88845,6 +88845,7 @@ function mergeCalls(calls) {
 
 // src/llm/index.ts
 init_sdk();
+import { randomUUID as randomUUID3 } from "node:crypto";
 
 // node_modules/.pnpm/openai@7.71.0_undici@6.29.2_zod@4.6.7/node_modules/openai/internal/tslib.mjs
 function __classPrivateFieldSet2(receiver, state2, value, kind, f) {
@@ -114127,6 +114128,9 @@ function isUndiciDispatcherVersionMismatchError(error63) {
 var _a7;
 _a7 = brand_privateBedrockClient;
 
+// src/version.ts
+var CLI_VERSION = true ? "0.0.0" : "0.0.0-dev";
+
 // src/llm/index.ts
 var ANTHROPIC_MAX_TOKENS = 16e3;
 function createProvider(config2, env2) {
@@ -114176,7 +114180,12 @@ function anthropicParams(config2, request3) {
   };
 }
 function openAiCompatibleProvider(config2, apiKey) {
-  const client = new OpenAI({ apiKey, baseURL: config2.base_url });
+  const client = new OpenAI({
+    apiKey,
+    baseURL: config2.base_url,
+    // OpenCode Go rejects a request without its own session id; other servers ignore the unknown header.
+    defaultHeaders: { "user-agent": `invariant-cli/${CLI_VERSION}`, "x-opencode-session": randomUUID3() }
+  });
   return {
     complete: (request3) => completeWith("openai-compatible", apiKey, async () => {
       const completion = await client.chat.completions.create({

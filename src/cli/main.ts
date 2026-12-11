@@ -1,5 +1,6 @@
 import { Command, CommanderError } from "commander";
 import { InvariantError } from "../errors";
+import { CLI_VERSION } from "../version";
 import { registerCheck } from "./commands/check";
 import { registerCompile } from "./commands/compile";
 import { registerExportAgents } from "./commands/export-agents";
@@ -9,13 +10,11 @@ import { registerMine } from "./commands/mine";
 import { registerReview } from "./commands/review";
 import { registerStatus } from "./commands/status";
 
-declare const __VERSION__: string;
-
 export function buildProgram(): Command {
   const program = new Command()
     .name("invariant")
     .description("Mine, enforce and share your repository's security invariants.")
-    .version(typeof __VERSION__ === "string" ? __VERSION__ : "0.0.0-dev")
+    .version(CLI_VERSION)
     .exitOverride();
   for (const register of [
     registerInit,
