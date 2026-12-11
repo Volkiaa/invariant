@@ -22,7 +22,9 @@ import {
 } from "../types";
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
-const NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/;
+// A segment like `$X` is an Opengrep metavariable and would match any call.
+const SEGMENT = String.raw`(?!\$[A-Z_][A-Z0-9_]*(?:\.|$))[A-Za-z_$][A-Za-z0-9_$]*`;
+const NAME_RE = new RegExp(`^${SEGMENT}(\\.${SEGMENT})*$`);
 const SOURCE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const guardParamsSchema = z

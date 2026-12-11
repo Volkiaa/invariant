@@ -175,6 +175,15 @@ describe("loadProject", () => {
     expect(parseInvariant("admin-guard.yml", JSON.stringify(invariant))).toEqual(invariant);
   });
 
+  it("reads a guard name with a `$` that is not an Opengrep metavariable", () => {
+    const invariant = {
+      ...expectedInvariant("admin-guard"),
+      guard: { framework: "express", guard: "auth.$requireAdmin" },
+    };
+
+    expect(parseInvariant("admin-guard.yml", JSON.stringify(invariant))).toEqual(invariant);
+  });
+
   it("throws InvariantError when .invariant/ is missing", () => {
     const root = tempRoot();
     expect(() => loadProject(root)).toThrow(
@@ -196,6 +205,18 @@ const INVALID = [
     file: "admin-guard.yml",
     text: guardText({ guard: { framework: "express", guard: "requireAdmin(); $X" } }),
     field: "guard",
+  },
+  {
+    title: "a guard that is an Opengrep metavariable",
+    file: "admin-guard.yml",
+    text: guardText({ guard: { framework: "express", guard: "$X" } }),
+    field: "guard",
+  },
+  {
+    title: "a call with a segment that is an Opengrep metavariable",
+    file: "no-dangerous-call.yml",
+    text: forbiddenText({ forbidden: { call: "child_process.$EXEC" } }),
+    field: "call",
   },
   {
     title: "a first call that is not a dotted identifier",
