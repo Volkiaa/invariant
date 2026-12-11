@@ -83677,33 +83677,52 @@ function isDangerousCall(callee, args) {
 }
 
 // src/extractors/detect.ts
-import { existsSync as existsSync3, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "node:fs";
+import { readdirSync as readdirSync2, readFileSync as readFileSync5 } from "node:fs";
 import { join as join7 } from "node:path";
 var NPM_FRAMEWORKS = { express: "express", fastify: "fastify", next: "nextjs" };
 var PYTHON_FRAMEWORKS = { django: "django", fastapi: "fastapi" };
-function detectFrameworks(root) {
-  const found = /* @__PURE__ */ new Set([...detectNode(root), ...detectPython(root)]);
-  return FRAMEWORKS.filter((framework) => found.has(framework));
+var DEPENDENCY_FILE = /^(?:package\.json|pyproject\.toml|requirements.*\.txt)$/;
+var MAX_DEPTH = 3;
+function detectFrameworks(root, exclude) {
+  const dependencyFiles = dependencyFilesUnder(root, exclude);
+  const found = new Set(dependencyFiles.flatMap((file2) => frameworksIn(root, file2)));
+  return { frameworks: FRAMEWORKS.filter((framework) => found.has(framework)), dependencyFiles };
 }
-function detectNode(root) {
-  const path7 = join7(root, "package.json");
-  if (!existsSync3(path7)) return [];
-  const pkg = readPackageJson(path7);
-  const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
-  return names.flatMap((name) => NPM_FRAMEWORKS[name] ?? []);
+function dependencyFilesUnder(root, exclude) {
+  const files = [];
+  function visit2(directory) {
+    if (depthOf(directory) > MAX_DEPTH) return;
+    for (const entry of readdirSync2(join7(root, directory), { withFileTypes: true })) {
+      const path7 = directory === "" ? entry.name : `${directory}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!isExcluded(`${path7}/`, exclude)) visit2(path7);
+      } else if (entry.isFile() && DEPENDENCY_FILE.test(entry.name) && !isExcluded(path7, exclude)) {
+        files.push(path7);
+      }
+    }
+  }
+  visit2("");
+  return files.sort();
 }
-function readPackageJson(path7) {
+function depthOf(directory) {
+  return directory === "" ? 0 : directory.split("/").length;
+}
+function frameworksIn(root, file2) {
+  const path7 = join7(root, file2);
+  if (file2.endsWith("package.json")) {
+    const pkg = readPackageJson(path7, file2);
+    const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
+    return names.flatMap((name) => NPM_FRAMEWORKS[name] ?? []);
+  }
+  const text = dependencyText(path7);
+  return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
+}
+function readPackageJson(path7, file2) {
   try {
     return JSON.parse(readFileSync5(path7, "utf8"));
   } catch (err) {
-    throw new InvariantError(`package.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+    throw new InvariantError(`${file2} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
-}
-function detectPython(root) {
-  const files = readdirSync2(root).filter((name) => /^requirements.*\.txt$/.test(name));
-  if (existsSync3(join7(root, "pyproject.toml"))) files.push("pyproject.toml");
-  const text = files.map((name) => dependencyText(join7(root, name))).join("\n");
-  return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
 }
 function dependencyText(path7) {
   return readFileSync5(path7, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n").toLowerCase();
@@ -84485,12 +84504,17 @@ var EXTRACTORS = {
 };
 async function buildFactIndex(root) {
   const { config: config2 } = loadProject(root);
-  const frameworks = detectFrameworks(root);
+  const { frameworks, dependencyFiles } = detectFrameworks(root, config2.exclude);
+  if (frameworks.length === 0) process.stderr.write(noFrameworkWarning(dependencyFiles));
   const partials = await Promise.all([
     ...frameworks.map((framework) => EXTRACTORS[framework](root, config2.exclude)),
     extract(root, config2.exclude)
   ]);
   return mergeFactIndexes(frameworks, partials);
+}
+function noFrameworkWarning(dependencyFiles) {
+  return `invariant: no framework found; dependency files read: ${dependencyFiles.join(", ") || "none"}
+`;
 }
 function mergeFactIndexes(frameworks, partials) {
   const handlers = sortByFileThenLine(
@@ -110246,7 +110270,7 @@ function formatReport(report) {
 
 // src/review/index.ts
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { join as join10 } from "node:path";
 
 // node_modules/.pnpm/@inquirer+core@13.0.0_@types+node@22.20.7/node_modules/@inquirer/core/dist/lib/key.js
@@ -112210,11 +112234,11 @@ function reject(root, id) {
   assertId(id);
   const candidate = candidatePath(root, id);
   const invariantFile = invariantPath(root, id);
-  const hasCandidate = existsSync4(candidate);
+  const hasCandidate = existsSync3(candidate);
   let source;
   if (hasCandidate) {
     source = parseInvariant(candidateLabel(id), readFileSync6(candidate, "utf8"));
-  } else if (existsSync4(invariantFile)) {
+  } else if (existsSync3(invariantFile)) {
     source = parseInvariant(invariantLabel(id), readFileSync6(invariantFile, "utf8"));
   }
   if (!source) throw new InvariantError(`no candidate or invariant with id "${id}"`);
@@ -112321,13 +112345,13 @@ function openEditor(path7) {
 }
 function readCandidate(root, id) {
   const path7 = candidatePath(root, id);
-  if (!existsSync4(path7)) throw new InvariantError(`no candidate with id "${id}"`);
+  if (!existsSync3(path7)) throw new InvariantError(`no candidate with id "${id}"`);
   const text = readFileSync6(path7, "utf8");
   return { invariant: parseInvariant(candidateLabel(id), text), text };
 }
 function candidateIds(root) {
   const directory = join10(root, CANDIDATE_DIR);
-  if (!existsSync4(directory)) return [];
+  if (!existsSync3(directory)) return [];
   return readdirSync3(directory).filter((name) => name.endsWith(".yml")).map((name) => name.slice(0, -".yml".length)).sort(compareText);
 }
 function assertId(id) {

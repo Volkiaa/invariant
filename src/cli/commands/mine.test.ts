@@ -1,4 +1,6 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordedCandidates, startFakeLlm } from "../../../test/harness/fake-llm.mjs";
 import { expectedFixture, minableExpress } from "../../miner/testing";
@@ -39,7 +41,61 @@ function tempRoot(llm: Llm): string {
   return root;
 }
 
+function repoWithoutFramework(llm: Llm): string {
+  const root = mkdtempSync(join(tmpdir(), "invariant-mine-"));
+  roots.push(root);
+  mkdirSync(join(root, ".invariant", "invariants"), { recursive: true });
+  const config = {
+    version: 1,
+    exclude: ["node_modules/**"],
+    llm: {
+      provider: "openai-compatible",
+      model: "fake-model",
+      api_key_env: "FAKE_LLM_KEY",
+      base_url: llm.url,
+    },
+    mining: { min_support: 0.5 },
+  };
+  writeFileSync(join(root, ".invariant", "config.yml"), `${JSON.stringify(config, null, 2)}\n`);
+  writeFileSync(join(root, ".invariant", "baseline.json"), '{"version":1,"entries":[]}\n');
+  writeFileSync(join(root, ".invariant", "rejected.yml"), "[]\n");
+  mkdirSync(join(root, "backend"));
+  writeFileSync(join(root, "backend", "pyproject.toml"), '[project]\ndependencies = ["requests>=2.31"]\n');
+  return root;
+}
+
 describe("runMineCommand", () => {
+  it("warns with the dependency files it read when no framework is found", async () => {
+    await withLlm(["{}"], async (llm) => {
+      const root = repoWithoutFramework(llm);
+      const stderr: string[] = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        stderr.push(String(chunk));
+        return true;
+      });
+
+      expect(await runMineCommand(root, { facts: true })).toBe(0);
+
+      expect(stdout.join("")).toContain("Frameworks: none\n");
+      expect(stderr.join("")).toBe("invariant: no framework found; dependency files read: backend/pyproject.toml\n");
+    });
+  });
+
+  it("prints no warning when a framework is found", async () => {
+    await withLlm(["{}"], async (llm) => {
+      const root = tempRoot(llm);
+      const stderr: string[] = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+        stderr.push(String(chunk));
+        return true;
+      });
+
+      expect(await runMineCommand(root, { facts: true })).toBe(0);
+
+      expect(stderr.join("")).toBe("");
+    });
+  });
+
   it("prints the request payload and sends nothing with --dry-run, without an API key", async () => {
     await withLlm(["{}"], async (llm) => {
       const root = tempRoot(llm);

@@ -87760,33 +87760,82 @@ function isDangerousCall(callee, args) {
 }
 
 // src/extractors/detect.ts
-import { existsSync as existsSync2, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "node:fs";
+import { readdirSync as readdirSync2, readFileSync as readFileSync5 } from "node:fs";
 import { join as join4 } from "node:path";
+
+// src/scope.ts
+var REGEXP_SPECIAL = "\\^$.*+?()[]{}|";
+function isExcluded(path5, exclude) {
+  return exclude.some((glob2) => globToRegExp(glob2).test(path5));
+}
+function globToRegExp(glob2) {
+  let source = "";
+  for (let index = 0; index < glob2.length; index++) {
+    const char = glob2.charAt(index);
+    if (char === "*" && glob2.charAt(index + 1) === "*") {
+      index++;
+      if (glob2.charAt(index + 1) === "/") {
+        index++;
+        source += "(?:.*/)?";
+      } else {
+        source += ".*";
+      }
+    } else if (char === "*") {
+      source += "[^/]*";
+    } else if (char === "?") {
+      source += "[^/]";
+    } else {
+      source += REGEXP_SPECIAL.includes(char) ? `\\${char}` : char;
+    }
+  }
+  return new RegExp(`^${source}$`);
+}
+
+// src/extractors/detect.ts
 var NPM_FRAMEWORKS = { express: "express", fastify: "fastify", next: "nextjs" };
 var PYTHON_FRAMEWORKS = { django: "django", fastapi: "fastapi" };
-function detectFrameworks(root) {
-  const found = /* @__PURE__ */ new Set([...detectNode(root), ...detectPython(root)]);
-  return FRAMEWORKS.filter((framework) => found.has(framework));
+var DEPENDENCY_FILE = /^(?:package\.json|pyproject\.toml|requirements.*\.txt)$/;
+var MAX_DEPTH = 3;
+function detectFrameworks(root, exclude) {
+  const dependencyFiles = dependencyFilesUnder(root, exclude);
+  const found = new Set(dependencyFiles.flatMap((file2) => frameworksIn(root, file2)));
+  return { frameworks: FRAMEWORKS.filter((framework) => found.has(framework)), dependencyFiles };
 }
-function detectNode(root) {
-  const path5 = join4(root, "package.json");
-  if (!existsSync2(path5)) return [];
-  const pkg = readPackageJson(path5);
-  const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
-  return names.flatMap((name) => NPM_FRAMEWORKS[name] ?? []);
+function dependencyFilesUnder(root, exclude) {
+  const files = [];
+  function visit2(directory) {
+    if (depthOf(directory) > MAX_DEPTH) return;
+    for (const entry of readdirSync2(join4(root, directory), { withFileTypes: true })) {
+      const path5 = directory === "" ? entry.name : `${directory}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!isExcluded(`${path5}/`, exclude)) visit2(path5);
+      } else if (entry.isFile() && DEPENDENCY_FILE.test(entry.name) && !isExcluded(path5, exclude)) {
+        files.push(path5);
+      }
+    }
+  }
+  visit2("");
+  return files.sort();
 }
-function readPackageJson(path5) {
+function depthOf(directory) {
+  return directory === "" ? 0 : directory.split("/").length;
+}
+function frameworksIn(root, file2) {
+  const path5 = join4(root, file2);
+  if (file2.endsWith("package.json")) {
+    const pkg = readPackageJson(path5, file2);
+    const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
+    return names.flatMap((name) => NPM_FRAMEWORKS[name] ?? []);
+  }
+  const text = dependencyText(path5);
+  return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
+}
+function readPackageJson(path5, file2) {
   try {
     return JSON.parse(readFileSync5(path5, "utf8"));
   } catch (err) {
-    throw new InvariantError(`package.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+    throw new InvariantError(`${file2} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
-}
-function detectPython(root) {
-  const files = readdirSync2(root).filter((name) => /^requirements.*\.txt$/.test(name));
-  if (existsSync2(join4(root, "pyproject.toml"))) files.push("pyproject.toml");
-  const text = files.map((name) => dependencyText(join4(root, name))).join("\n");
-  return Object.keys(PYTHON_FRAMEWORKS).filter((name) => mentions(text, name)).map((name) => PYTHON_FRAMEWORKS[name]).filter((framework) => framework !== void 0);
 }
 function dependencyText(path5) {
   return readFileSync5(path5, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n").toLowerCase();
@@ -88568,12 +88617,17 @@ var EXTRACTORS = {
 };
 async function buildFactIndex(root) {
   const { config: config2 } = loadProject(root);
-  const frameworks = detectFrameworks(root);
+  const { frameworks, dependencyFiles } = detectFrameworks(root, config2.exclude);
+  if (frameworks.length === 0) process.stderr.write(noFrameworkWarning(dependencyFiles));
   const partials = await Promise.all([
     ...frameworks.map((framework) => EXTRACTORS[framework](root, config2.exclude)),
     extract(root, config2.exclude)
   ]);
   return mergeFactIndexes(frameworks, partials);
+}
+function noFrameworkWarning(dependencyFiles) {
+  return `invariant: no framework found; dependency files read: ${dependencyFiles.join(", ") || "none"}
+`;
 }
 function mergeFactIndexes(frameworks, partials) {
   const handlers = sortByFileThenLine(
