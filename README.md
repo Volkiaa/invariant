@@ -113,6 +113,32 @@ invariant review --reject no-dangerous-call
 
 Without a flag, `review` shows each candidate: its description, its YAML, its support and its outliers with a 3-line snippet. It then asks accept, edit, reject or skip. `edit` opens `$EDITOR` and validates the file again. Without a terminal it exits `2` and names the flags to use.
 
+### `invariant export-agents`
+
+Writes the invariants into an agent file, between the markers `<!-- invariant:start -->` and `<!-- invariant:end -->`, and prints the file it wrote. Each invariant lists its id, kind, severity, scope and description, sorted by id, with the instruction to run `invariant check --changed` before a commit. The section holds no timestamp, so a second run changes nothing.
+
+```sh
+invariant export-agents
+invariant export-agents --target CLAUDE.md
+```
+
+| Flag | Effect |
+|---|---|
+| `--target <file>` | The file to write, relative to the repository root. Default `AGENTS.md`, which the command creates when it is absent. A target outside the root, or one that is not a regular file, exits `2`. |
+
+Text outside the markers is kept. A file with a start marker and no end marker exits `2` and is not changed.
+
+### `invariant mcp`
+
+Starts an MCP server on stdio with two read-only tools. Both take one input, `paths`, an array of paths relative to the repository root.
+
+| Tool | Result |
+|---|---|
+| `invariants_for_files` | The invariants whose scope matches at least one path, after `exclude`. Each entry has `id`, `kind`, `severity`, `description`, `scope` and `paths`, the requested paths it applies to. |
+| `check_files` | The `invariant check --json` result for these files, with `"scan": "partial"`. It reports no stale invariants. |
+
+The server refuses a path outside the repository, and the error result names the path. It exits `2` when the current directory has no valid `.invariant/`.
+
 ## Invariant files
 
 An invariant is one file in `.invariant/invariants/`, named `<id>.yml`. Every file has the same fields, and exactly one params block whose key is the kind.
@@ -258,6 +284,53 @@ A fingerprint ignores line numbers and runs of whitespace, so a moved violation 
 A **stale invariant** is an invariant whose scope matches zero targets. It protects nothing, so a full `check` fails on it with `Stale: <id>`. Fix the scope after a refactor instead of deleting the invariant.
 
 A **resolved entry** is a baseline entry whose violation is gone. `check` prints it as `Resolved: ...` and passes. `invariant check --update-baseline <id>` then drops it from the baseline.
+
+## Agent context
+
+A coding agent writes code without knowing the repository's invariants, so it learns about them when CI fails. Invariant gives it the invariants before it writes, and a fast check while it works. CI keeps the full scan, so a partial check never hides a violation from CI.
+
+### Claude Code
+
+Register the server in the repository:
+
+```sh
+claude mcp add invariant -- invariant mcp
+```
+
+Or commit a `.mcp.json`, so every agent that reads the file gets the two tools:
+
+```json
+{
+  "mcpServers": {
+    "invariant": {
+      "command": "invariant",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The agent calls `invariants_for_files` with the files it is about to edit, which returns the invariants whose scope matches them, with their descriptions. Before it commits, it calls `check_files` with the same paths. On a checkout of this repository, use `"command": "node", "args": ["dist/cli.js", "mcp"]` instead.
+
+### Agents without MCP
+
+```sh
+invariant export-agents                  # writes the section into AGENTS.md
+invariant export-agents --target CLAUDE.md
+```
+
+Commit the file. The section changes only when an invariant changes, so no agent reads an out-of-date list.
+
+### Pre-commit hook
+
+`.git/hooks/pre-commit`, made executable with `chmod +x .git/hooks/pre-commit`:
+
+```sh
+#!/bin/sh
+invariant check --changed
+```
+
+The hook scans only the files that differ from `HEAD`, so a commit stays fast, and it fails on a new violation. It needs `invariant` on `PATH`. The full scan stays in CI.
 
 ## GitHub Action
 
